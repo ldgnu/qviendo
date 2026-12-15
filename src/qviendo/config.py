@@ -13,7 +13,9 @@ APP_NAME = "qviendo"
 PRIMARY_PROVIDER = "opencode-go"
 PRIMARY_MODEL = "deepseek-v4.1-flash"
 PRIMARY_MODEL_REF = f"{PRIMARY_PROVIDER}/{PRIMARY_MODEL}"
-FALLBACK_FREE_MODELS = ("muse-ember-1.1-free", "subq-savant-1.4-free")
+# muse-ember-1.1-free fails with tool_choice on the tool-less qviendo profile
+# (docs/opencode-p0.md); fallback chain uses only subq-savant-1.4-free.
+FALLBACK_FREE_MODELS = ("subq-savant-1.4-free",)
 FREELMAPI_FALLBACK_MODEL = "gemini-3.6-flash"
 
 

@@ -154,6 +154,27 @@ class CulExecutor:
             except OSError:
                 pass
 
+    def abort(self) -> None:
+        """Immediate kill switch: kill the MCP subprocess without waiting."""
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                if stream:
+                    stream.close()
+            except OSError:
+                pass
+
     def __enter__(self) -> "CulExecutor":
         self.start()
         return self

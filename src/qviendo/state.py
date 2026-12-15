@@ -1,4 +1,4 @@
-"""Session state primitives (v0 skeleton)."""
+"""Session state primitives."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
@@ -14,6 +14,7 @@ class SessionState(str, Enum):
     WAITING_CONFIRM = "WAITING_CONFIRM"
     EXECUTING = "EXECUTING"
     PAUSED_HUMAN = "PAUSED_HUMAN"
+    PAUSED = "PAUSED"
     ABORTED = "ABORTED"
     DONE = "DONE"
 
@@ -21,10 +22,17 @@ class SessionState(str, Enum):
 @dataclass
 class RuntimeStatus:
     state: str = SessionState.IDLE.value
-    mode: str = "text"  # canonical: "text" | "voice" (stub v0)
+    mode: str = "text"  # canonical: "text" | "voice"
     overlay: str = "unknown"
     pid: int | None = None
     updated_at: float = field(default_factory=time)
+    session_id: str | None = None
+    active_model: str | None = None
+    last_error: str | None = None
+    reason: str | None = None
+    actions: int = 0
+    model_calls: int = 0
+    human_input: str = "unknown"
 
     def to_dict(self) -> dict:
         return asdict(self)

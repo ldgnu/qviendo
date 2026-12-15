@@ -1,9 +1,14 @@
 # qviendo (`qviendo`)
 
 Asistente de escritorio operado por IA para Linux / Gentoo / Sway (estilo Skydive).
-Estado actual: **v0** (doctor, scaffolding, overlay skeleton, captura en RAM, executor CUL
-mínimo, monitor evdev y spike P0 de opencode). El plan completo está en
-`.hermes/plans/plan-v1.md`.
+Estado actual: **v1a** (loop de texto end-to-end: daemon/control/CLI `qviendo do`,
+brain adapter OpenCode dedicado con fallback, sesión con policy/confirm/límites/kill
+switch, data dir privado y cleanup WAL por turno, overlay skeleton y captura en RAM).
+El plan completo está en `.hermes/plans/plan-v1.md`.
+
+Nota de seguridad: si el monitor `evdev` no está disponible (módulo/permisos), el daemon
+rechaza `qviendo do` por defecto. Para modo test explícito:
+`qviendo daemon --ensure --allow-no-evdev` (ver `qviendo doctor`).
 
 ## Uso rápido (sin instalar)
 
@@ -16,16 +21,22 @@ PYTHONPATH=src python3 -m qviendo status
 `doctor` imprime un reporte JSON por stdout. **Nunca** imprime valores de variables de
 entorno ni tokens; solo presencia/ausencia y disponibilidad de dependencias.
 
-Subcomandos v0:
+Subcomandos v1a:
 
-- `qviendo doctor` — chequeos de entorno (JSON).
+- `qviendo doctor` — chequeos de entorno (JSON), incluye data dir dedicado/credenciales (sin valores).
+- `qviendo do "instrucción"` `[--wait]` — inicia sesión de texto en el daemon.
 - `qviendo status` — consulta el daemon local por socket.
-- `qviendo hotkey toggle|mode` — stub de hotkey vía socket del daemon.
-- `qviendo stop` — kill switch vía socket del daemon.
-- `qviendo daemon [--ensure]` — daemon stub (socket `$XDG_RUNTIME_DIR/qviendo/control.sock`).
+- `qviendo stop` — kill switch vía socket del daemon (aborta la sesión activa <200 ms).
+- `qviendo confirm approve|deny` — responde la confirmación pendiente (WAITING_CONFIRM).
+- `qviendo resume` — reanuda una sesión PAUSED_HUMAN.
+- `qviendo hotkey toggle|mode` — hotkey vía socket (stub v1a).
+- `qviendo daemon [--ensure]` — daemon de sesión/control (socket `$XDG_RUNTIME_DIR/qviendo/control.sock`).
 - `qviendo overlay --check` — chequea GTK4 + Gtk4LayerShell y reporta qué falta.
 - `qviendo overlay [--dev]` — overlay skeleton; `--dev` usa ventana GTK4 normal claramente
   marcada como fallback de desarrollo (NO layer-shell).
+
+Cerebro: server OpenCode dedicado con data dir privado y limpieza por turno; ver
+`docs/opencode-privacy.md`.
 
 ## Instalación (scripts en dry-run por defecto)
 

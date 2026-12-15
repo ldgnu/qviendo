@@ -1,5 +1,12 @@
 # Spike P0 — OpenCode local v2 (resultados reales)
 
+> **Actualización v1a (ver `docs/opencode-privacy.md`)**: la solución vigente usa un
+> data dir privado (`~/.local/share/qviendo/opencode-data`) con credenciales importadas
+> vía `opencode auth export/import --standalone`, y cleanup `DELETE` + `wal_checkpoint(TRUNCATE)`
+> + `VACUUM` por turno. `--tmpfs` quedó solo como probe histórico y la cadena de fallback
+> default excluye `muse-ember-1.1-free` (`deepseek-v4.1-flash` → `subq-savant-1.4-free` →
+> `freellmapi/gemini-3.6-flash` opcional). El resto de este documento es evidencia del spike P0.
+
 - Fecha de ejecución (UTC): ver `started_at`/`finished_at` del reporte; corrida final `2026-12-15` UTC (`PYTHONPATH=src python3 scripts/p0_opencode.py --calls 10`).
 - OpenCode `v2.3.2`; server dedicado loopback en puerto efímero, `OPENCODE_PASSWORD` efímero (no impreso), perfil `OPENCODE_CONFIG=contrib/opencode/qviendo.json` + `OPENCODE_CONFIG_DIR=contrib/opencode` (`opencode.json` es symlink relativo a `qviendo.json`).
 - Modelo primario: `opencode-go/deepseek-v4.1-flash`.

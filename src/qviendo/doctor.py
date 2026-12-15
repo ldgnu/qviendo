@@ -433,6 +433,51 @@ def _opencode_loopback_check() -> dict:
     )
 
 
+def _opencode_dedicated_check() -> dict:
+    """Informative check of qviendo's private OpenCode data dir/credentials.
+
+    Never reads or prints credential contents; only directory mode, config file
+    presence/validity and a boolean credential-row existence via read-only query.
+    Optional: does not block doctor.
+    """
+    from .opencode_server import _data_dir_for, _dir_mode, _own_credential_count, private_data_home
+
+    root = private_data_home()
+    data_dir = _data_dir_for(root)
+    profile = Path(__file__).resolve().parents[2] / "contrib" / "opencode" / "qviendo.json"
+    profile_ok = False
+    try:
+        cfg = json.loads(profile.read_text(encoding="utf-8"))
+        profile_ok = isinstance(cfg, dict) and cfg.get("default_agent") == "qviendo"
+    except Exception:
+        profile_ok = False
+    db = data_dir / "opencode.db"
+    creds = _own_credential_count(data_dir)
+    detail = {
+        "private_data_home": str(root),
+        "data_dir_exists": data_dir.is_dir(),
+        "data_dir_mode": _dir_mode(root),
+        "db_exists": db.is_file(),
+        "credentials_present": creds > 0,
+        "credentials_checked_without_values": True,
+        "profile_path": str(profile),
+        "profile_valid": profile_ok,
+        "wal_cleanup_per_turn": True,
+        "credential_logged": False,
+    }
+    ok = data_dir.is_dir() and db.is_file() and creds > 0 and profile_ok
+    if ok:
+        return _check("opencode_dedicated", "ready", detail, None, required=False)
+    return _check(
+        "opencode_dedicated",
+        "optional",
+        detail,
+        "Provisionar el data dir privado con `PYTHONPATH=src python3 -m qviendo.opencode_server --provision` "
+        "(importa credenciales opencode silenciosamente) o `scripts/opencode-dedicated.sh` lo hace al arrancar.",
+        required=False,
+    )
+
+
 def _gpu_check() -> dict:
     """Informational GPU presence check (lspci / sysfs DRM / rocm-smi)."""
     render_nodes = sorted(str(p) for p in Path("/sys/class/drm").glob("renderD*"))
@@ -460,6 +505,7 @@ def run_doctor() -> dict:
     checks["computer_use_linux"] = _cul_check()
     checks.update(_opencode_checks())
     checks["opencode_loopback"] = _opencode_loopback_check()
+    checks["opencode_dedicated"] = _opencode_dedicated_check()
     checks["gpu"] = _gpu_check()
     freellm_present = bool(os.environ.get("FREELLMAPI_API_KEY"))
     checks["freellmapi_api_key"] = _check(

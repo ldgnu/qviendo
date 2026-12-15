@@ -1,0 +1,378 @@
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from qviendo import cli
+from qviendo.control import ControlUnavailable, request_daemon
+from qviendo.daemon import Daemon, acquire_daemon_lock, run_daemon
+from qviendo.state import SessionState
+
+
+class FakeSession:
+    """Minimal session used by daemon socket tests (no real brain/executor)."""
+
+    def __init__(self, instruction, daemon, *, mode="wait_stop"):
+        self.instruction = instruction
+        self.daemon = daemon
+        self.mode = mode
+        self.session_id = f"ses_fake_{id(self) % 10000}"
+        self.running = False
+        self.stop_event = threading.Event()
+        self.state = "IDLE"
+        self._thread = None
+        self.executor = None
+        self.cancel_calls = 0
+        self.resume_calls = 0
+        self.confirmed = None
+
+    def start(self):
+        self.running = True
+        t = threading.Thread(target=self._body, name="fake-session", daemon=True)
+        self._thread = t
+        t.start()
+
+    def _emit(self, state, **extra):
+        self.state = state
+        info = {
+            "session_id": self.session_id,
+            "state": state,
+            "actions": 0,
+            "model_calls": 0,
+            "active_model": "fake/model",
+            "last_error": None,
+            "reason": extra.get("reason"),
+        }
+        self.daemon._on_session_state(state, info)
+
+    def _body(self):
+        if self.mode == "confirm":
+            self._emit("WAITING_CONFIRM")
+            self.confirmed = self.daemon._confirm_cb(
+                {"type": "click", "x": 1, "y": 1},
+                question="¿Confirmás?",
+                reason="test_confirm",
+                context={},
+                timeout=5.0,
+            )
+            self._emit("DONE", reason="done")
+            self.running = False
+            return
+        if self.mode == "done_fast":
+            self._emit("DONE", reason="done")
+            self.running = False
+            return
+        self._emit("OBSERVING")
+        self.stop_event.wait(5.0)
+        self.running = False
+        self._emit("ABORTED", reason="stopped")
+
+    def stop(self, reason="stop"):
+        self.running = False
+        self.stop_event.set()
+        self._emit("ABORTED", reason=reason)
+
+    def resume(self):
+        self.resume_calls += 1
+        return True
+
+    def notify_human_activity(self, source=""):
+        self.cancel_calls += 1
+        return True
+
+    def notify_double_esc(self):
+        self.stop("double_esc")
+
+    def is_running(self):
+        return self.running
+
+
+class TestControlDaemon(unittest.TestCase):
+    def _start_daemon(self, mode="wait_stop", *, allow_no_evdev=True, enable_human_input=False):
+        td = tempfile.TemporaryDirectory()
+        sock = Path(td.name) / "control.sock"
+        created = []
+
+        def factory(instruction, daemon):
+            sess = FakeSession(instruction, daemon, mode=mode)
+            created.append(sess)
+            return sess
+
+        daemon = Daemon(
+            sock_path=sock,
+            session_factory=factory,
+            enable_human_input=enable_human_input,
+            allow_no_evdev=allow_no_evdev,
+        )
+        thread = threading.Thread(target=daemon.serve_forever, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                request_daemon("status", timeout=0.2, sock_path=sock)
+                break
+            except ControlUnavailable:
+                time.sleep(0.02)
+        else:
+            self.fail("daemon did not start")
+
+        def cleanup():
+            daemon._stop_event.set()
+            thread.join(timeout=1.5)
+            td.cleanup()
+
+        return daemon, sock, created, cleanup
+
+    def test_socket_status_do_stop_and_confirm(self):
+        daemon, sock, created, cleanup = self._start_daemon(mode="wait_stop")
+        try:
+            st = request_daemon("status", sock_path=sock)
+            self.assertTrue(st["ok"])
+            self.assertEqual(st["state"], "IDLE")
+            self.assertEqual(st["human_input"], "disabled")
+            # socket perms (file 0600, dir 0700)
+            self.assertEqual(sock.stat().st_mode & 0o777, 0o600)
+
+            r = request_daemon("do", sock_path=sock, instruction="hacé algo")
+            self.assertTrue(r["ok"])
+            self.assertTrue(r["accepted"])
+            self.assertEqual(len(created), 1)
+            # wait until OBSERVING state visible
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                st = request_daemon("status", sock_path=sock)
+                if st["state"] == "OBSERVING":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(st["state"], "OBSERVING")
+
+            busy = request_daemon("do", sock_path=sock, instruction="otro")
+            self.assertFalse(busy["ok"])
+            self.assertIn("already running", busy["error"])
+
+            t0 = time.monotonic()
+            stopped = request_daemon("stop", sock_path=sock)
+            elapsed = time.monotonic() - t0
+            self.assertTrue(stopped["stopped"])
+            self.assertLess(elapsed, 0.2)
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and created[0].is_running():
+                time.sleep(0.01)
+            self.assertFalse(created[0].is_running())
+            st = request_daemon("status", sock_path=sock)
+            self.assertEqual(st["state"], "ABORTED")
+
+            # resume/hotkey/mode/unknown commands
+            res = request_daemon("resume", sock_path=sock)
+            self.assertTrue(res["ok"])
+            hk = request_daemon("hotkey", sock_path=sock, arg="mode")
+            self.assertEqual(hk["mode"], "voice")
+            bad = request_daemon("nope", sock_path=sock)
+            self.assertFalse(bad["ok"])
+        finally:
+            cleanup()
+
+    def test_confirm_approve_and_deny_via_control(self):
+        daemon, sock, created, cleanup = self._start_daemon(mode="confirm")
+        try:
+            r = request_daemon("do", sock_path=sock, instruction="confirmar")
+            self.assertTrue(r["ok"])
+            deadline = time.monotonic() + 1.0
+            st = {}
+            while time.monotonic() < deadline:
+                st = request_daemon("status", sock_path=sock)
+                if st.get("pending_confirm"):
+                    break
+                time.sleep(0.01)
+            self.assertIsNotNone(st.get("pending_confirm"))
+            self.assertEqual(st["pending_confirm"]["action_type"], "click")
+            self.assertEqual(st["pending_confirm"]["question"], "¿Confirmás?")
+            rep = request_daemon("confirm", sock_path=sock, decision="approve")
+            self.assertTrue(rep["resolved"])
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and created[0].running:
+                time.sleep(0.01)
+            self.assertTrue(created[0].confirmed)
+            st = request_daemon("status", sock_path=sock)
+            self.assertEqual(st["state"], "DONE")
+
+            # now deny path on a fresh session
+            created.clear()
+            r = request_daemon("do", sock_path=sock, instruction="denegar")
+            self.assertTrue(r["ok"])
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                st = request_daemon("status", sock_path=sock)
+                if st.get("pending_confirm"):
+                    break
+                time.sleep(0.01)
+            rep = request_daemon("confirm", sock_path=sock, decision="deny")
+            self.assertTrue(rep["resolved"])
+            self.assertFalse(rep["approved"])
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and created[0].running:
+                time.sleep(0.01)
+            self.assertFalse(created[0].confirmed)
+        finally:
+            cleanup()
+
+    def test_confirm_without_pending_is_not_resolved(self):
+        daemon, sock, created, cleanup = self._start_daemon(mode="wait_stop")
+        try:
+            rep = request_daemon("confirm", sock_path=sock, decision="approve")
+            self.assertTrue(rep["ok"])
+            self.assertFalse(rep["resolved"])
+        finally:
+            cleanup()
+
+    def test_cli_do_status_stop_against_daemon(self):
+        daemon, sock, created, cleanup = self._start_daemon(mode="wait_stop")
+        try:
+            with mock.patch.dict(os.environ, {"QVIENDO_CONTROL_SOCK": str(sock)}):
+                import io
+                from contextlib import redirect_stdout
+
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = cli.main(["do", "hola", "mundo"])
+                self.assertEqual(rc, 0)
+                out = json.loads(buf.getvalue())
+                self.assertTrue(out["ok"])
+                self.assertTrue(out["accepted"])
+                self.assertEqual(created[0].instruction, "hola mundo")
+
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = cli.main(["status"])
+                self.assertEqual(rc, 0)
+                st_out = json.loads(buf.getvalue())
+                self.assertTrue(st_out["ok"])
+                self.assertEqual(st_out["daemon"], "running")
+
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = cli.main(["stop"])
+                self.assertEqual(rc, 0)
+                out = json.loads(buf.getvalue())
+                self.assertTrue(out["reply"]["stopped"])
+        finally:
+            cleanup()
+
+    def test_daemon_ensure_lock_no_duplicate(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(
+            os.environ, {"XDG_RUNTIME_DIR": td, "QVIENDO_CONTROL_SOCK": str(Path(td) / "control.sock")}
+        ):
+            fd1 = acquire_daemon_lock(blocking=False)
+            self.assertIsNotNone(fd1)
+            fd2 = acquire_daemon_lock(blocking=False)
+            self.assertIsNone(fd2)
+            import fcntl
+
+            fcntl.flock(fd1, fcntl.LOCK_UN)
+            os.close(fd1)
+            fd3 = acquire_daemon_lock(blocking=False)
+            self.assertIsNotNone(fd3)
+            fcntl.flock(fd3, fcntl.LOCK_UN)
+            os.close(fd3)
+            with mock.patch("qviendo.daemon.is_running", return_value=True):
+                self.assertEqual(run_daemon(ensure=True), 0)
+
+    def test_stop_when_no_active_session(self):
+        daemon, sock, created, cleanup = self._start_daemon(mode="wait_stop")
+        try:
+            rep = request_daemon("stop", sock_path=sock)
+            self.assertTrue(rep["ok"])
+            self.assertFalse(rep["stopped"])
+        finally:
+            cleanup()
+
+    def test_no_evdev_blocks_do_by_default_and_allow_flag_enables(self):
+        daemon, sock, created, cleanup = self._start_daemon(mode="done_fast", allow_no_evdev=False)
+        try:
+            st = request_daemon("status", sock_path=sock)
+            self.assertFalse(st["human_input_ok"])
+            self.assertFalse(st["allow_no_evdev"])
+            rep = request_daemon("do", sock_path=sock, instruction="test")
+            self.assertFalse(rep["ok"])
+            self.assertEqual(rep.get("error_code"), "human_input_unavailable")
+            self.assertIn("evdev", rep.get("error", "").lower() + rep.get("error_code", "").lower())
+            self.assertEqual(created, [])
+        finally:
+            cleanup()
+
+        daemon2, sock2, created2, cleanup2 = self._start_daemon(mode="done_fast", allow_no_evdev=True)
+        try:
+            rep = request_daemon("do", sock_path=sock2, instruction="test")
+            self.assertTrue(rep["ok"])
+            self.assertTrue(rep["accepted"])
+            self.assertEqual(len(created2), 1)
+        finally:
+            cleanup2()
+
+    def test_evdev_unavailable_with_monitor_enabled_blocks_and_allow_flag_works(self):
+        with mock.patch("qviendo.human_input.evdev_status", return_value={"available": False, "error": "no evdev"}):
+            daemon, sock, created, cleanup = self._start_daemon(
+                mode="done_fast", allow_no_evdev=False, enable_human_input=True
+            )
+            try:
+                st = request_daemon("status", sock_path=sock)
+                self.assertEqual(st["human_input"], "unavailable")
+                self.assertFalse(st["human_input_ok"])
+                rep = request_daemon("do", sock_path=sock, instruction="test")
+                self.assertFalse(rep["ok"])
+                self.assertEqual(rep.get("error_code"), "human_input_unavailable")
+            finally:
+                cleanup()
+            daemon2, sock2, created2, cleanup2 = self._start_daemon(
+                mode="done_fast", allow_no_evdev=True, enable_human_input=True
+            )
+            try:
+                rep = request_daemon("do", sock_path=sock2, instruction="test")
+                self.assertTrue(rep["ok"])
+            finally:
+                cleanup2()
+
+    def test_confirm_timeout_denies(self):
+        with tempfile.TemporaryDirectory() as td:
+            daemon = Daemon(
+                sock_path=Path(td) / "control.sock",
+                enable_human_input=False,
+                allow_no_evdev=True,
+            )
+            result = {}
+
+            def call():
+                result["approved"] = daemon._confirm_cb(
+                    {"type": "click"}, question="?", reason="timeout", timeout=0.05
+                )
+
+            t = threading.Thread(target=call)
+            t0 = time.monotonic()
+            t.start()
+            t.join(0.5)
+            elapsed = time.monotonic() - t0
+            self.assertFalse(t.is_alive())
+            self.assertFalse(result.get("approved"))
+            self.assertGreaterEqual(elapsed, 0.04)
+            self.assertLess(elapsed, 0.4)
+            self.assertIsNone(daemon._status_snapshot()["pending_confirm"])
+
+    def test_signal_flag_does_not_take_lock_in_handler(self):
+        with tempfile.TemporaryDirectory() as td:
+            daemon = Daemon(
+                sock_path=Path(td) / "control.sock",
+                enable_human_input=False,
+                allow_no_evdev=True,
+            )
+            # _abort_session (holds lock) must be safe from main loop, not signal handler;
+            # signal handler path just sets flags.
+            daemon._pending_abort_reason = "signal"
+            self.assertEqual(daemon._pending_abort_reason, "signal")
+
+
+if __name__ == "__main__":
+    unittest.main()

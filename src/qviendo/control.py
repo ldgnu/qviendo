@@ -1,6 +1,7 @@
-"""Unix-socket control channel used by CLI subcommands and the v0 daemon stub.
+"""Unix-socket control channel used by CLI subcommands and the daemon (v1a).
 
 Wire format: one JSON object per line over AF_UNIX SOCK_STREAM.
+Commands: do/status/stop/confirm/resume/hotkey.
 """
 from __future__ import annotations
 
