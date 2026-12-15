@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qviendo"
+version = "0.0.1"
+description = "qviendo: escritorio operado por IA (Linux/Gentoo/Sway)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "Pillow",
+  "httpx",
+]
+
+[project.optional-dependencies]
+dev = ["jsonschema"]
+stt = ["webrtcvad-wheels", "qwen-asr"]
+
+[project.scripts]
+qviendo = "qviendo.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

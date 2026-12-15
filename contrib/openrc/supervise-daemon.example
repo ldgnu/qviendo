@@ -1,0 +1,7 @@
+# Nota v0: NO se instala servicio root /etc/init.d/qviendo.
+# En Sway el daemon vive en la sesión del usuario vía:
+#   exec_always --no-startup-id qviendo daemon --ensure
+# Este archivo es solo un ejemplo para quien quiera supervisión local con supervise-daemon.
+command_args="daemon --ensure"
+command_user="ldgnu"
+respawn_delay=2

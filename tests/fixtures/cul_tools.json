@@ -1,0 +1,5211 @@
+{
+ "source": "computer-use-linux mcp tools/list (real stdio call)",
+ "serverInfo": {
+  "name": "computer-use-linux",
+  "version": "0.7.68"
+ },
+ "generated_at": "2026-12-15T02:02:00.694273+00:00",
+ "tools_count": 20,
+ "tools": {
+  "click": {
+   "name": "click",
+   "description": "Click an element by index, semantic selector, or desktop coordinate pixels from screenshot metadata. A plain left click on an element whose first AT-SPI action is click, press, or toggle invokes that action, avoiding toolkit coordinate scaling. Entry activate and slider jump actions are not substituted for pointer clicks. Explicit coordinates, right clicks, and multi-clicks retain pointer semantics. Explicit x/y default to raw screenshot capture pixels; coordinate_space=\"atspi\" with element_index or a semantic selector maps a global AT-SPI screen point through the element's KWin window and output geometry on KDE Wayland. A window target is raised and focused first (on GNOME Wayland, raising needs the Shell extension); nothing is sent when focus cannot be verified. With delivery=\"background\", the point goes to the target window, in screenshot capture pixels or window-relative with relative=true, through a pointer of the server's own where the desktop has one, and the user's pointer stays where it is. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
+   "inputSchema": {
+    "$defs": {
+     "ClickCoordinateSpace": {
+      "enum": [
+       "capture",
+       "atspi"
+      ],
+      "type": "string"
+     },
+     "KeyboardDelivery": {
+      "description": "How type_text and press_key deliver input.",
+      "oneOf": [
+       {
+        "const": "focus",
+        "description": "Focus the target window, then type into it.",
+        "type": "string"
+       },
+       {
+        "const": "background",
+        "description": "Leave the user's keyboard focus alone and deliver through a route the\ncall names.",
+        "type": "string"
+       }
+      ]
+     },
+     "NodeDetail": {
+      "description": "How much of each node a result carries.",
+      "oneOf": [
+       {
+        "const": "minimal",
+        "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+        "type": "string"
+       },
+       {
+        "const": "compact",
+        "description": "Empty and default fields left out; actions by name.",
+        "type": "string"
+       },
+       {
+        "const": "full",
+        "description": "Every field, with action descriptions and keybindings.",
+        "type": "string"
+       }
+      ]
+     },
+     "ScreenshotOutputFormat": {
+      "enum": [
+       "png",
+       "jpeg"
+      ],
+      "type": "string"
+     }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "app_id": {
+      "default": null,
+      "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment. A segment that matches several apps is\nrejected.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "button": {
+      "default": null,
+      "description": "Mouse button: left (default), right or middle. side, extra, forward and\nback reach only the portal and ydotool routes, which treat an unknown\nname as left. Native X11 refuses any other name.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "click_count": {
+      "default": null,
+      "description": "Number of clicks (default 1), clamped to 1 to 10.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "coordinate_space": {
+      "$ref": "#/$defs/ClickCoordinateSpace",
+      "default": "capture",
+      "description": "Pixel space for explicit x/y: raw screenshot capture pixels (default),\nor global AT-SPI screen coordinates mapped through the element's KWin window."
+     },
+     "delivery": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/KeyboardDelivery"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "\"background\" sends the input through the agent's own pointer, so the\nuser's pointer and keyboard focus stay where they are: on X11 without\na window manager (an XInput 2 master pointer) and on sway 1.10 or later\n(a transient seat). On GNOME and KDE Plasma Wayland a virtual pen (a touch pan for\nscroll) leaves the user's pointer alone, but a click still focuses the\nwindow, and apps without tablet support ignore it. Needs a window\ntarget and x and y over that window, in screenshot capture pixels or,\nwith relative=true, from the window screenshot's crop origin; an\nelement has no background route. Elsewhere the\nfirst such call in a server session sends nothing and returns a\nnotice; repeated, and for every later such call, it goes through the\nuser's pointer as with \"focus\". Default: \"focus\"."
+     },
+     "element_index": {
+      "default": null,
+      "description": "Element index from the latest get_app_state or include_tree snapshot.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "format": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ScreenshotOutputFormat"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+     },
+     "include_tree": {
+      "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "max_bytes": {
+      "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_height": {
+      "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_tree_bytes": {
+      "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_width": {
+      "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "name": {
+      "default": null,
+      "description": "Case-insensitive substring of the element's accessible name.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "pid": {
+      "default": null,
+      "description": "Process id. It must match exactly one window.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "quality": {
+      "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+      "maximum": 95,
+      "minimum": 1,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "relative": {
+      "default": null,
+      "description": "Interpret `x`/`y` from the clipped window screenshot crop origin, in\ncoordinate pixels before preview resizing. Divide preview pixels by its\nscale first. This is not a toolkit widget or raw GDK surface origin.\nRequires a window target; missing targets are rejected.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "role": {
+      "default": null,
+      "description": "Case-insensitive substring of the element's AT-SPI role.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "scale": {
+      "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+      "format": "float",
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "screenshot_after": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "enum": [
+         "window",
+         "screen"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture."
+     },
+     "screenshot_file_path": {
+      "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "snapshot_id": {
+      "default": null,
+      "description": "snapshot_id of the get_app_state or include_tree result the\nelement_index or selector comes from. If a later snapshot replaced\nit, the call is refused before any input. Without it, the element\nresolves in the latest snapshot.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "states": {
+      "default": [],
+      "description": "AT-SPI states the element must all have, case-insensitive (for\nexample focused, checked).",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "text": {
+      "default": null,
+      "description": "Case-insensitive substring of the element's text, name or description.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "tree_detail": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/NodeDetail"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+     },
+     "window_id": {
+      "default": null,
+      "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, pid, app_id, wm_class, window_title.",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "window_title": {
+      "default": null,
+      "description": "Window title substring, ignoring ASCII case. When several windows\nmatch, the first wins.\nThis tool names the field window_title; a title field is ignored.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "wm_class": {
+      "default": null,
+      "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match, the first wins.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "x": {
+      "default": null,
+      "description": "Point x in raw screenshot capture pixels: the coordinate_width and\ncoordinate_height space. Divide preview pixels by the screenshot scale\nfirst. With relative=true, measured from the window screenshot's crop origin.\nWith coordinate_space=\"atspi\", a global AT-SPI screen x instead.",
+      "format": "int32",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "y": {
+      "default": null,
+      "description": "Point y in raw screenshot capture pixels: the coordinate_width and\ncoordinate_height space. Divide preview pixels by the screenshot scale\nfirst. With relative=true, measured from the window screenshot's crop origin.\nWith coordinate_space=\"atspi\", a global AT-SPI screen y instead.",
+      "format": "int32",
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "outputSchema": {
+    "$defs": {
+     "AccessibilityAction": {
+      "properties": {
+       "description": {
+        "type": "string"
+       },
+       "index": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "keybinding": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "index",
+       "name",
+       "description",
+       "keybinding"
+      ],
+      "type": "object"
+     },
+     "AccessibilityNode": {
+      "properties": {
+       "actions": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityAction"
+        },
+        "type": "array"
+       },
+       "bounds": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/Bounds"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "child_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "depth": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "description": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "index": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "object_ref": {
+        "type": "string"
+       },
+       "parent_index": {
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "supports_editable_text": {
+        "type": "boolean"
+       },
+       "text": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityText"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "value": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityValue"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "parent_index",
+       "depth",
+       "object_ref",
+       "role",
+       "name",
+       "description",
+       "child_count",
+       "bounds",
+       "states",
+       "actions",
+       "value",
+       "text",
+       "supports_editable_text"
+      ],
+      "type": "object"
+     },
+     "AccessibilityText": {
+      "properties": {
+       "caret_offset": {
+        "format": "int32",
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "character_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "content": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "selections": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityTextSelection"
+        },
+        "type": "array"
+       },
+       "truncated": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "character_count",
+       "caret_offset",
+       "content",
+       "truncated",
+       "selections"
+      ],
+      "type": "object"
+     },
+     "AccessibilityTextSelection": {
+      "properties": {
+       "end_offset": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "start_offset": {
+        "format": "int32",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "start_offset",
+       "end_offset"
+      ],
+      "type": "object"
+     },
+     "AccessibilityTree": {
+      "items": {
+       "$ref": "#/$defs/WireNode"
+      },
+      "type": "array"
+     },
+     "AccessibilityValue": {
+      "properties": {
+       "current": {
+        "format": "double",
+        "type": "number"
+       },
+       "maximum": {
+        "format": "double",
+        "type": "number"
+       },
+       "minimum": {
+        "format": "double",
+        "type": "number"
+       },
+       "minimum_increment": {
+        "format": "double",
+        "type": "number"
+       },
+       "text": {
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "current",
+       "minimum",
+       "maximum",
+       "minimum_increment",
+       "text"
+      ],
+      "type": "object"
+     },
+     "BackgroundReport": {
+      "description": "How a call that asked for background delivery was delivered.",
+      "properties": {
+       "delivered": {
+        "description": "False on the one-time notice: nothing was sent.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "reason": {
+        "description": "Why no background route serves the call (on the notice).",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "requested": {
+        "description": "The call asked for background delivery.",
+        "type": "boolean"
+       },
+       "retry_to_continue": {
+        "description": "Repeat the same call to send it through normal focused input.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "route": {
+        "description": "The background route used: atspi-element, devtools-tab, terminal,\nx11-master, sway-transient-seat, hyprland-send-key-state, gnome-pen,\ngnome-touch, kwin-pen or kwin-touch.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "used": {
+        "description": "A background route delivered the input. False: the input went, or\nwould go, through the user's keyboard focus and pointer.",
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "requested",
+       "used"
+      ],
+      "type": "object"
+     },
+     "Bounds": {
+      "properties": {
+       "height": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "width": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "x": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "y": {
+        "format": "int32",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "width",
+       "height"
+      ],
+      "type": "object"
+     },
+     "CompactNode": {
+      "description": "One node in the compact encoding. Missing fields are null, empty, zero or\nfalse; `actions` lists action names in AT-SPI index order.",
+      "properties": {
+       "actions": {
+        "description": "Action names; pass one as perform_action's action.",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "bounds": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/Bounds"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "child_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "depth": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "description": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "index": {
+        "description": "Pass as element_index to click, perform_action, set_value and scroll.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "object_ref": {
+        "description": "Pass as element_identifier to address this element directly.",
+        "type": "string"
+       },
+       "parent_index": {
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "supports_editable_text": {
+        "type": "boolean"
+       },
+       "text": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/CompactText"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "value": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityValue"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "depth",
+       "object_ref",
+       "role"
+      ],
+      "type": "object"
+     },
+     "CompactText": {
+      "description": "AT-SPI text in the compact encoding. A caret is reported only for\neditable text.",
+      "properties": {
+       "caret_offset": {
+        "format": "int32",
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "character_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "content": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "selections": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityTextSelection"
+        },
+        "type": "array"
+       },
+       "truncated": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "character_count"
+      ],
+      "type": "object"
+     },
+     "MinimalNode": {
+      "description": "One node in the minimal encoding: enough to choose an element and act on\nit by element_index, and to read what it says.",
+      "properties": {
+       "index": {
+        "description": "Pass as element_index to click, perform_action, set_value and scroll.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "description": "States other than the routine ones (enabled, visible, showing, ...).",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "text": {
+        "description": "The node's text, when it says more than its name. U+FFFC child\nplaceholders are removed.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "value": {
+        "description": "Current value of a slider, spin button or progress bar.",
+        "format": "double",
+        "type": [
+         "number",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "role"
+      ],
+      "type": "object"
+     },
+     "ScreenshotOutputFormat": {
+      "enum": [
+       "png",
+       "jpeg"
+      ],
+      "type": "string"
+     },
+     "ScreenshotSummary": {
+      "description": "Screenshot metadata for `get_app_state` and post-action captures. The image\nbytes travel as a separate `image` content block (issue #145), not inside\nthis JSON, or are saved to `file_path` (issue #446).",
+      "properties": {
+       "bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "coordinate_height": {
+        "description": "Coordinate-space height before payload downscaling.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "coordinate_width": {
+        "description": "Coordinate-space width before payload downscaling.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "cropped_to_window": {
+        "description": "True when a post-action screenshot was cropped to a target or focused window.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "file_path": {
+        "description": "The file the image was saved to when screenshot_file_path was given;\nno image content block is returned then. bytes is its size.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "format": {
+        "$ref": "#/$defs/ScreenshotOutputFormat"
+       },
+       "height": {
+        "description": "Height of the returned image payload.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "max_bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "mime_type": {
+        "type": "string"
+       },
+       "original_bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "quality": {
+        "maximum": 255,
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "resized": {
+        "type": "boolean"
+       },
+       "scale": {
+        "description": "Returned pixels per coordinate-space pixel.",
+        "format": "float",
+        "type": "number"
+       },
+       "source": {
+        "type": "string"
+       },
+       "width": {
+        "description": "Width of the returned image payload.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "window_title": {
+        "description": "Title of the window when cropped to a window.",
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "mime_type",
+       "source",
+       "width",
+       "height",
+       "coordinate_width",
+       "coordinate_height",
+       "scale",
+       "resized",
+       "bytes",
+       "original_bytes",
+       "max_bytes",
+       "format",
+       "quality"
+      ],
+      "type": "object"
+     },
+     "TreeSpill": {
+      "description": "Where the full tree went when it was too large to return inline.",
+      "properties": {
+       "bytes": {
+        "description": "File size in bytes.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "inline_node_count": {
+        "description": "Nodes returned inline, from the start of the tree.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "node_count": {
+        "description": "Nodes in the file.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "path": {
+        "description": "JSON array of every compacted node, with the same indices as the cached snapshot.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "path",
+       "node_count",
+       "bytes",
+       "inline_node_count"
+      ],
+      "type": "object"
+     },
+     "WireNode": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/MinimalNode"
+       },
+       {
+        "$ref": "#/$defs/CompactNode"
+       },
+       {
+        "$ref": "#/$defs/AccessibilityNode"
+       }
+      ],
+      "description": "A node as any encoding, for the output schema."
+     }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "accessibility_error": {
+      "description": "Post-action AT-SPI error when a requested `include_tree=true` capture failed.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "accessibility_tree": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/AccessibilityTree"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action compacted AT-SPI accessibility tree when `include_tree=true` was requested."
+     },
+     "accessibility_tree_partial": {
+      "description": "True when the post-action accessibility_tree holds only its leading\nnodes (too large to return inline, or cut by max_tree_bytes), whether\nor not the spill file could be written.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "accessibility_tree_raw_count": {
+      "description": "Raw AT-SPI node count before compaction when `include_tree=true` was requested.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "accessibility_tree_spill": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/TreeSpill"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Set when the post-action tree was too large to return inline: the whole\ntree is in this private file, with the same element_index values."
+     },
+     "accessibility_tree_truncated": {
+      "description": "True when the post-action accessibility tree hit traversal limits.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "action": {
+      "type": "string"
+     },
+     "background": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/BackgroundReport"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "For a call that asked for background delivery: whether a background\nroute delivered it, or why not."
+     },
+     "implemented": {
+      "type": "boolean"
+     },
+     "message": {
+      "type": "string"
+     },
+     "ok": {
+      "type": "boolean"
+     },
+     "screenshot": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ScreenshotSummary"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action screenshot metadata when `screenshot_after` was requested; the image itself is the first `image` content block, or the file at `file_path` when `screenshot_file_path` was given."
+     },
+     "screenshot_error": {
+      "description": "Post-action screenshot capture error when a requested `screenshot_after` capture failed.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "snapshot_id": {
+      "description": "Names the post-action tree, which replaced the action's snapshot. Pass\nit with element_index actions on that tree.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "tree_scoped": {
+      "description": "True when the post-action accessibility tree was scoped to the target app/window.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "ok",
+     "implemented",
+     "action",
+     "message"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": true
+   }
+  },
+  "drag": {
+   "name": "drag",
+   "description": "Drag with the left button from one point to another in screenshot capture pixels. Takes no relative coordinates; a window target matters only with delivery=\"background\", which on GNOME and KDE Plasma Wayland drags with a virtual pen inside that window and leaves the user's pointer where it is (elsewhere the first such call returns a one-time notice, then later calls drag through the user's pointer). Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
+   "inputSchema": {
+    "$defs": {
+     "KeyboardDelivery": {
+      "description": "How type_text and press_key deliver input.",
+      "oneOf": [
+       {
+        "const": "focus",
+        "description": "Focus the target window, then type into it.",
+        "type": "string"
+       },
+       {
+        "const": "background",
+        "description": "Leave the user's keyboard focus alone and deliver through a route the\ncall names.",
+        "type": "string"
+       }
+      ]
+     },
+     "NodeDetail": {
+      "description": "How much of each node a result carries.",
+      "oneOf": [
+       {
+        "const": "minimal",
+        "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+        "type": "string"
+       },
+       {
+        "const": "compact",
+        "description": "Empty and default fields left out; actions by name.",
+        "type": "string"
+       },
+       {
+        "const": "full",
+        "description": "Every field, with action descriptions and keybindings.",
+        "type": "string"
+       }
+      ]
+     },
+     "ScreenshotOutputFormat": {
+      "enum": [
+       "png",
+       "jpeg"
+      ],
+      "type": "string"
+     }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "app_id": {
+      "default": null,
+      "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "delivery": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/KeyboardDelivery"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "\"background\" drags with a virtual pen on GNOME and KDE Plasma Wayland, so the\nuser's pointer stays where it is; both points must be on the target\nwindow, with no window stacked above them. Elsewhere the first such\ncall in a server session sends nothing and returns a notice;\nrepeated, and for every later such call, the drag goes through the\nuser's pointer as with \"focus\". Default: \"focus\"."
+     },
+     "end_x": {
+      "description": "End x in raw screenshot capture pixels.",
+      "format": "int32",
+      "type": "integer"
+     },
+     "end_y": {
+      "description": "End y in raw screenshot capture pixels.",
+      "format": "int32",
+      "type": "integer"
+     },
+     "format": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ScreenshotOutputFormat"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+     },
+     "include_tree": {
+      "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "max_bytes": {
+      "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_height": {
+      "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_tree_bytes": {
+      "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_width": {
+      "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "pid": {
+      "default": null,
+      "description": "Process id. It must match exactly one window.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "quality": {
+      "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+      "maximum": 95,
+      "minimum": 1,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "scale": {
+      "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+      "format": "float",
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "screenshot_after": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "enum": [
+         "window",
+         "screen"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture."
+     },
+     "screenshot_file_path": {
+      "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "start_x": {
+      "description": "Start x in raw screenshot capture pixels: the coordinate_width space.\nDivide preview pixels by the screenshot scale first.",
+      "format": "int32",
+      "type": "integer"
+     },
+     "start_y": {
+      "description": "Start y in raw screenshot capture pixels.",
+      "format": "int32",
+      "type": "integer"
+     },
+     "tree_detail": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/NodeDetail"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+     },
+     "window_id": {
+      "default": null,
+      "description": "Window id from a recent list_windows: the window a background drag\nruns in. The first target field set decides, in this order:\nwindow_id, pid, app_id, wm_class, window_title. A drag with\n\"focus\" delivery ignores the target.",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "window_title": {
+      "default": null,
+      "description": "Window title substring, ignoring ASCII case.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "wm_class": {
+      "default": null,
+      "description": "Window manager class, an exact match ignoring ASCII case.",
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "start_x",
+     "start_y",
+     "end_x",
+     "end_y"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "$defs": {
+     "AccessibilityAction": {
+      "properties": {
+       "description": {
+        "type": "string"
+       },
+       "index": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "keybinding": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "index",
+       "name",
+       "description",
+       "keybinding"
+      ],
+      "type": "object"
+     },
+     "AccessibilityNode": {
+      "properties": {
+       "actions": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityAction"
+        },
+        "type": "array"
+       },
+       "bounds": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/Bounds"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "child_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "depth": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "description": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "index": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "object_ref": {
+        "type": "string"
+       },
+       "parent_index": {
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "supports_editable_text": {
+        "type": "boolean"
+       },
+       "text": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityText"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "value": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityValue"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "parent_index",
+       "depth",
+       "object_ref",
+       "role",
+       "name",
+       "description",
+       "child_count",
+       "bounds",
+       "states",
+       "actions",
+       "value",
+       "text",
+       "supports_editable_text"
+      ],
+      "type": "object"
+     },
+     "AccessibilityText": {
+      "properties": {
+       "caret_offset": {
+        "format": "int32",
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "character_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "content": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "selections": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityTextSelection"
+        },
+        "type": "array"
+       },
+       "truncated": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "character_count",
+       "caret_offset",
+       "content",
+       "truncated",
+       "selections"
+      ],
+      "type": "object"
+     },
+     "AccessibilityTextSelection": {
+      "properties": {
+       "end_offset": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "start_offset": {
+        "format": "int32",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "start_offset",
+       "end_offset"
+      ],
+      "type": "object"
+     },
+     "AccessibilityTree": {
+      "items": {
+       "$ref": "#/$defs/WireNode"
+      },
+      "type": "array"
+     },
+     "AccessibilityValue": {
+      "properties": {
+       "current": {
+        "format": "double",
+        "type": "number"
+       },
+       "maximum": {
+        "format": "double",
+        "type": "number"
+       },
+       "minimum": {
+        "format": "double",
+        "type": "number"
+       },
+       "minimum_increment": {
+        "format": "double",
+        "type": "number"
+       },
+       "text": {
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "current",
+       "minimum",
+       "maximum",
+       "minimum_increment",
+       "text"
+      ],
+      "type": "object"
+     },
+     "BackgroundReport": {
+      "description": "How a call that asked for background delivery was delivered.",
+      "properties": {
+       "delivered": {
+        "description": "False on the one-time notice: nothing was sent.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "reason": {
+        "description": "Why no background route serves the call (on the notice).",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "requested": {
+        "description": "The call asked for background delivery.",
+        "type": "boolean"
+       },
+       "retry_to_continue": {
+        "description": "Repeat the same call to send it through normal focused input.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "route": {
+        "description": "The background route used: atspi-element, devtools-tab, terminal,\nx11-master, sway-transient-seat, hyprland-send-key-state, gnome-pen,\ngnome-touch, kwin-pen or kwin-touch.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "used": {
+        "description": "A background route delivered the input. False: the input went, or\nwould go, through the user's keyboard focus and pointer.",
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "requested",
+       "used"
+      ],
+      "type": "object"
+     },
+     "Bounds": {
+      "properties": {
+       "height": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "width": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "x": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "y": {
+        "format": "int32",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "width",
+       "height"
+      ],
+      "type": "object"
+     },
+     "CompactNode": {
+      "description": "One node in the compact encoding. Missing fields are null, empty, zero or\nfalse; `actions` lists action names in AT-SPI index order.",
+      "properties": {
+       "actions": {
+        "description": "Action names; pass one as perform_action's action.",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "bounds": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/Bounds"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "child_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "depth": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "description": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "index": {
+        "description": "Pass as element_index to click, perform_action, set_value and scroll.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "object_ref": {
+        "description": "Pass as element_identifier to address this element directly.",
+        "type": "string"
+       },
+       "parent_index": {
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "supports_editable_text": {
+        "type": "boolean"
+       },
+       "text": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/CompactText"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "value": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityValue"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "depth",
+       "object_ref",
+       "role"
+      ],
+      "type": "object"
+     },
+     "CompactText": {
+      "description": "AT-SPI text in the compact encoding. A caret is reported only for\neditable text.",
+      "properties": {
+       "caret_offset": {
+        "format": "int32",
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "character_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "content": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "selections": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityTextSelection"
+        },
+        "type": "array"
+       },
+       "truncated": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "character_count"
+      ],
+      "type": "object"
+     },
+     "MinimalNode": {
+      "description": "One node in the minimal encoding: enough to choose an element and act on\nit by element_index, and to read what it says.",
+      "properties": {
+       "index": {
+        "description": "Pass as element_index to click, perform_action, set_value and scroll.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "description": "States other than the routine ones (enabled, visible, showing, ...).",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "text": {
+        "description": "The node's text, when it says more than its name. U+FFFC child\nplaceholders are removed.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "value": {
+        "description": "Current value of a slider, spin button or progress bar.",
+        "format": "double",
+        "type": [
+         "number",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "role"
+      ],
+      "type": "object"
+     },
+     "ScreenshotOutputFormat": {
+      "enum": [
+       "png",
+       "jpeg"
+      ],
+      "type": "string"
+     },
+     "ScreenshotSummary": {
+      "description": "Screenshot metadata for `get_app_state` and post-action captures. The image\nbytes travel as a separate `image` content block (issue #145), not inside\nthis JSON, or are saved to `file_path` (issue #446).",
+      "properties": {
+       "bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "coordinate_height": {
+        "description": "Coordinate-space height before payload downscaling.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "coordinate_width": {
+        "description": "Coordinate-space width before payload downscaling.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "cropped_to_window": {
+        "description": "True when a post-action screenshot was cropped to a target or focused window.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "file_path": {
+        "description": "The file the image was saved to when screenshot_file_path was given;\nno image content block is returned then. bytes is its size.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "format": {
+        "$ref": "#/$defs/ScreenshotOutputFormat"
+       },
+       "height": {
+        "description": "Height of the returned image payload.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "max_bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "mime_type": {
+        "type": "string"
+       },
+       "original_bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "quality": {
+        "maximum": 255,
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "resized": {
+        "type": "boolean"
+       },
+       "scale": {
+        "description": "Returned pixels per coordinate-space pixel.",
+        "format": "float",
+        "type": "number"
+       },
+       "source": {
+        "type": "string"
+       },
+       "width": {
+        "description": "Width of the returned image payload.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "window_title": {
+        "description": "Title of the window when cropped to a window.",
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "mime_type",
+       "source",
+       "width",
+       "height",
+       "coordinate_width",
+       "coordinate_height",
+       "scale",
+       "resized",
+       "bytes",
+       "original_bytes",
+       "max_bytes",
+       "format",
+       "quality"
+      ],
+      "type": "object"
+     },
+     "TreeSpill": {
+      "description": "Where the full tree went when it was too large to return inline.",
+      "properties": {
+       "bytes": {
+        "description": "File size in bytes.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "inline_node_count": {
+        "description": "Nodes returned inline, from the start of the tree.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "node_count": {
+        "description": "Nodes in the file.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "path": {
+        "description": "JSON array of every compacted node, with the same indices as the cached snapshot.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "path",
+       "node_count",
+       "bytes",
+       "inline_node_count"
+      ],
+      "type": "object"
+     },
+     "WireNode": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/MinimalNode"
+       },
+       {
+        "$ref": "#/$defs/CompactNode"
+       },
+       {
+        "$ref": "#/$defs/AccessibilityNode"
+       }
+      ],
+      "description": "A node as any encoding, for the output schema."
+     }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "accessibility_error": {
+      "description": "Post-action AT-SPI error when a requested `include_tree=true` capture failed.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "accessibility_tree": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/AccessibilityTree"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action compacted AT-SPI accessibility tree when `include_tree=true` was requested."
+     },
+     "accessibility_tree_partial": {
+      "description": "True when the post-action accessibility_tree holds only its leading\nnodes (too large to return inline, or cut by max_tree_bytes), whether\nor not the spill file could be written.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "accessibility_tree_raw_count": {
+      "description": "Raw AT-SPI node count before compaction when `include_tree=true` was requested.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "accessibility_tree_spill": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/TreeSpill"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Set when the post-action tree was too large to return inline: the whole\ntree is in this private file, with the same element_index values."
+     },
+     "accessibility_tree_truncated": {
+      "description": "True when the post-action accessibility tree hit traversal limits.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "action": {
+      "type": "string"
+     },
+     "background": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/BackgroundReport"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "For a call that asked for background delivery: whether a background\nroute delivered it, or why not."
+     },
+     "implemented": {
+      "type": "boolean"
+     },
+     "message": {
+      "type": "string"
+     },
+     "ok": {
+      "type": "boolean"
+     },
+     "screenshot": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ScreenshotSummary"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action screenshot metadata when `screenshot_after` was requested; the image itself is the first `image` content block, or the file at `file_path` when `screenshot_file_path` was given."
+     },
+     "screenshot_error": {
+      "description": "Post-action screenshot capture error when a requested `screenshot_after` capture failed.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "snapshot_id": {
+      "description": "Names the post-action tree, which replaced the action's snapshot. Pass\nit with element_index actions on that tree.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "tree_scoped": {
+      "description": "True when the post-action accessibility tree was scoped to the target app/window.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "ok",
+     "implemented",
+     "action",
+     "message"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": true
+   }
+  },
+  "press_key": {
+   "name": "press_key",
+   "description": "Press a key or key-combination on the keyboard, optionally after focusing a target window or terminal selector. Key grammar (case-insensitive; hyphens/spaces ignored): combos join with '+', e.g. Ctrl+L or Ctrl+Shift+T. Modifiers: ctrl/control, alt/option, shift, meta/super/cmd/command. Named keys: enter/return, kp_enter (keypad Enter), escape/esc, tab, backspace, delete/del, space, home, end, pageup, pagedown, arrowleft/left, arrowright/right, arrowup/up, arrowdown/down, f1-f12. Plus single US letters a-z and digits 0-9. Anything else returns an error (never silently dropped). With PIXELFLUX_CU and PIXELFLUX_CU_TOKEN set, chords go to pixelflux. An unreachable pixelflux falls through to the routes below; a pixelflux error does not. On X11, chords go through xdotool (XTEST), or ydotool when xdotool is missing or cannot start. On Wayland, chords are sent through an active remote desktop portal keyboard session when one is available (or when ydotool is absent), falling back to ydotool otherwise. When ydotool is absent and the session has no RemoteDesktop portal (for example wlroots compositors) or CreateSession fails before any consent dialog, chords go through wtype instead; a request the user cancels in the portal dialog is never replayed. Portal chords send modifiers and named keys as keysyms so remapped keys (e.g. Caps Lock swapped with Control) follow the active keymap; letters and digits are physical US positions. On KDE Plasma every key in a portal chord is a physical keycode. Note: compositor-level shortcuts (e.g. Super+Up) may be consumed by GNOME before reaching the app. Pass delivery=\"background\" (the default when an element or browser_tab is named) to leave the user's keyboard focus alone: input goes to a named element through AT-SPI, to a browser tab over a DevTools port the user opened (COMPUTER_USE_LINUX_DEVTOOLS), or to a terminal's program through tmux; when no route serves the target (the reason says which setting or desktop would open one), the first such call in a server session sends nothing and returns a notice (background.retry_to_continue=true); repeating it, and every later such call, goes through normal focused input and reports background.used=false. The result's background field names the route used. On an element, only keys that mean an action map (Enter or space on a button or menu item, space on a check box, radio button or toggle, Enter on a link or a single-line field with an activate action); others have no route there. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
+   "inputSchema": {
+    "$defs": {
+     "KeyboardDelivery": {
+      "description": "How type_text and press_key deliver input.",
+      "oneOf": [
+       {
+        "const": "focus",
+        "description": "Focus the target window, then type into it.",
+        "type": "string"
+       },
+       {
+        "const": "background",
+        "description": "Leave the user's keyboard focus alone and deliver through a route the\ncall names.",
+        "type": "string"
+       }
+      ]
+     },
+     "NodeDetail": {
+      "description": "How much of each node a result carries.",
+      "oneOf": [
+       {
+        "const": "minimal",
+        "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+        "type": "string"
+       },
+       {
+        "const": "compact",
+        "description": "Empty and default fields left out; actions by name.",
+        "type": "string"
+       },
+       {
+        "const": "full",
+        "description": "Every field, with action descriptions and keybindings.",
+        "type": "string"
+       }
+      ]
+     },
+     "ScreenshotOutputFormat": {
+      "enum": [
+       "png",
+       "jpeg"
+      ],
+      "type": "string"
+     }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "app_id": {
+      "default": null,
+      "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment outside a terminal match. A segment that matches several apps is\nrejected.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "browser_tab": {
+      "default": null,
+      "description": "Background delivery to a browser tab over DevTools: a target id, or a\ncase-insensitive substring of one page's URL or title. Needs\nCOMPUTER_USE_LINUX_DEVTOOLS (the loopback port of a browser the user\nstarted with --remote-debugging-port, or its DevToolsActivePort\nfile). Input goes to the tab's focused element.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "delivery": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/KeyboardDelivery"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "\"focus\" focuses the target window and types into it. \"background\"\nleaves the user's keyboard focus where it is and delivers through the\nroute the call names: an element (element_index, element_identifier\nor role/name/states), a browser_tab, or a terminal (tty, terminal_pid,\nterminal_command, terminal_cwd, or a terminal window) whose program\nruns in tmux. When no route serves the target, the first such call in\na server session sends nothing and returns a notice; repeated, and\nfor every later such call, the input goes through normal focused\ninput (an element gets keyboard focus first, a browser_tab targets\nthe one window whose title contains it). A wrong or ambiguous target is still an\nerror. Default: \"background\" when an element or browser_tab is named,\nelse \"focus\"."
+     },
+     "element_identifier": {
+      "default": null,
+      "description": "A node's object_ref from get_app_state or get_tree_page, for\nbackground delivery to that element. Wins over element_index and the\nselectors.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "element_index": {
+      "default": null,
+      "description": "Background delivery to an element: its element_index from the latest\nget_app_state or include_tree snapshot. type_text inserts at its caret\n(or end) through AT-SPI EditableText and reads it back; press_key runs\nthe AT-SPI action the key means (Enter or space on a button or menu\nitem, space on a check box, radio button or toggle, Enter on a link\nor on a single-line field with an activate action).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "format": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ScreenshotOutputFormat"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+     },
+     "include_tree": {
+      "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "key": {
+      "description": "Key or chord in the grammar the tool description gives, for example\nEnter or Ctrl+Shift+T.",
+      "type": "string"
+     },
+     "max_bytes": {
+      "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_height": {
+      "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_tree_bytes": {
+      "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_width": {
+      "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "name": {
+      "default": null,
+      "description": "Background delivery to the element whose accessible name contains\nthis, ignoring case.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "pid": {
+      "default": null,
+      "description": "Process id. It must match exactly one window.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "quality": {
+      "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+      "maximum": 95,
+      "minimum": 1,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "role": {
+      "default": null,
+      "description": "Background delivery to the element whose AT-SPI role contains this,\nignoring case (with name and states, it must match one element).",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "scale": {
+      "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+      "format": "float",
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "screenshot_after": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "enum": [
+         "window",
+         "screen"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture."
+     },
+     "screenshot_file_path": {
+      "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "snapshot_id": {
+      "default": null,
+      "description": "snapshot_id of the result element_index or the selector comes from.\nIf a later snapshot replaced it, the call is refused before input.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "states": {
+      "default": [],
+      "description": "AT-SPI states the background target element must all have.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "terminal_command": {
+      "default": null,
+      "description": "Substring of the command name or command line of a terminal's shell\nor foreground process, ignoring ASCII case.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "terminal_cwd": {
+      "default": null,
+      "description": "Working directory of a terminal's shell or foreground process: an\nabsolute path, or a trailing path such as project/src.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "terminal_pid": {
+      "default": null,
+      "description": "Pid of the shell or foreground process on a terminal's tty, not the\nterminal emulator (use pid for that).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "title": {
+      "default": null,
+      "description": "Window title substring, ignoring ASCII case. When several windows\nmatch outside a terminal match, the first wins.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "tree_detail": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/NodeDetail"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+     },
+     "tty": {
+      "default": null,
+      "description": "Terminal tty: /dev/pts/N, pts/N or N.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "window_id": {
+      "default": null,
+      "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, terminal fields, pid, app_id,\nwm_class, title. With a terminal field, pid, app_id, wm_class and title\nonly narrow the terminal match, which must name one window.",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "wm_class": {
+      "default": null,
+      "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match outside a terminal match, the first wins.",
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "key"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "$defs": {
+     "AccessibilityAction": {
+      "properties": {
+       "description": {
+        "type": "string"
+       },
+       "index": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "keybinding": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "index",
+       "name",
+       "description",
+       "keybinding"
+      ],
+      "type": "object"
+     },
+     "AccessibilityNode": {
+      "properties": {
+       "actions": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityAction"
+        },
+        "type": "array"
+       },
+       "bounds": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/Bounds"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "child_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "depth": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "description": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "index": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "object_ref": {
+        "type": "string"
+       },
+       "parent_index": {
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "supports_editable_text": {
+        "type": "boolean"
+       },
+       "text": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityText"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "value": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityValue"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "parent_index",
+       "depth",
+       "object_ref",
+       "role",
+       "name",
+       "description",
+       "child_count",
+       "bounds",
+       "states",
+       "actions",
+       "value",
+       "text",
+       "supports_editable_text"
+      ],
+      "type": "object"
+     },
+     "AccessibilityText": {
+      "properties": {
+       "caret_offset": {
+        "format": "int32",
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "character_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "content": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "selections": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityTextSelection"
+        },
+        "type": "array"
+       },
+       "truncated": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "character_count",
+       "caret_offset",
+       "content",
+       "truncated",
+       "selections"
+      ],
+      "type": "object"
+     },
+     "AccessibilityTextSelection": {
+      "properties": {
+       "end_offset": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "start_offset": {
+        "format": "int32",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "start_offset",
+       "end_offset"
+      ],
+      "type": "object"
+     },
+     "AccessibilityTree": {
+      "items": {
+       "$ref": "#/$defs/WireNode"
+      },
+      "type": "array"
+     },
+     "AccessibilityValue": {
+      "properties": {
+       "current": {
+        "format": "double",
+        "type": "number"
+       },
+       "maximum": {
+        "format": "double",
+        "type": "number"
+       },
+       "minimum": {
+        "format": "double",
+        "type": "number"
+       },
+       "minimum_increment": {
+        "format": "double",
+        "type": "number"
+       },
+       "text": {
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "current",
+       "minimum",
+       "maximum",
+       "minimum_increment",
+       "text"
+      ],
+      "type": "object"
+     },
+     "BackgroundReport": {
+      "description": "How a call that asked for background delivery was delivered.",
+      "properties": {
+       "delivered": {
+        "description": "False on the one-time notice: nothing was sent.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "reason": {
+        "description": "Why no background route serves the call (on the notice).",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "requested": {
+        "description": "The call asked for background delivery.",
+        "type": "boolean"
+       },
+       "retry_to_continue": {
+        "description": "Repeat the same call to send it through normal focused input.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "route": {
+        "description": "The background route used: atspi-element, devtools-tab, terminal,\nx11-master, sway-transient-seat, hyprland-send-key-state, gnome-pen,\ngnome-touch, kwin-pen or kwin-touch.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "used": {
+        "description": "A background route delivered the input. False: the input went, or\nwould go, through the user's keyboard focus and pointer.",
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "requested",
+       "used"
+      ],
+      "type": "object"
+     },
+     "Bounds": {
+      "properties": {
+       "height": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "width": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "x": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "y": {
+        "format": "int32",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "width",
+       "height"
+      ],
+      "type": "object"
+     },
+     "CompactNode": {
+      "description": "One node in the compact encoding. Missing fields are null, empty, zero or\nfalse; `actions` lists action names in AT-SPI index order.",
+      "properties": {
+       "actions": {
+        "description": "Action names; pass one as perform_action's action.",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "bounds": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/Bounds"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "child_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "depth": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "description": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "index": {
+        "description": "Pass as element_index to click, perform_action, set_value and scroll.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "object_ref": {
+        "description": "Pass as element_identifier to address this element directly.",
+        "type": "string"
+       },
+       "parent_index": {
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "supports_editable_text": {
+        "type": "boolean"
+       },
+       "text": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/CompactText"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "value": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityValue"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "depth",
+       "object_ref",
+       "role"
+      ],
+      "type": "object"
+     },
+     "CompactText": {
+      "description": "AT-SPI text in the compact encoding. A caret is reported only for\neditable text.",
+      "properties": {
+       "caret_offset": {
+        "format": "int32",
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "character_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "content": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "selections": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityTextSelection"
+        },
+        "type": "array"
+       },
+       "truncated": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "character_count"
+      ],
+      "type": "object"
+     },
+     "MinimalNode": {
+      "description": "One node in the minimal encoding: enough to choose an element and act on\nit by element_index, and to read what it says.",
+      "properties": {
+       "index": {
+        "description": "Pass as element_index to click, perform_action, set_value and scroll.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "description": "States other than the routine ones (enabled, visible, showing, ...).",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "text": {
+        "description": "The node's text, when it says more than its name. U+FFFC child\nplaceholders are removed.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "value": {
+        "description": "Current value of a slider, spin button or progress bar.",
+        "format": "double",
+        "type": [
+         "number",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "role"
+      ],
+      "type": "object"
+     },
+     "ScreenshotOutputFormat": {
+      "enum": [
+       "png",
+       "jpeg"
+      ],
+      "type": "string"
+     },
+     "ScreenshotSummary": {
+      "description": "Screenshot metadata for `get_app_state` and post-action captures. The image\nbytes travel as a separate `image` content block (issue #145), not inside\nthis JSON, or are saved to `file_path` (issue #446).",
+      "properties": {
+       "bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "coordinate_height": {
+        "description": "Coordinate-space height before payload downscaling.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "coordinate_width": {
+        "description": "Coordinate-space width before payload downscaling.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "cropped_to_window": {
+        "description": "True when a post-action screenshot was cropped to a target or focused window.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "file_path": {
+        "description": "The file the image was saved to when screenshot_file_path was given;\nno image content block is returned then. bytes is its size.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "format": {
+        "$ref": "#/$defs/ScreenshotOutputFormat"
+       },
+       "height": {
+        "description": "Height of the returned image payload.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "max_bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "mime_type": {
+        "type": "string"
+       },
+       "original_bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "quality": {
+        "maximum": 255,
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "resized": {
+        "type": "boolean"
+       },
+       "scale": {
+        "description": "Returned pixels per coordinate-space pixel.",
+        "format": "float",
+        "type": "number"
+       },
+       "source": {
+        "type": "string"
+       },
+       "width": {
+        "description": "Width of the returned image payload.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "window_title": {
+        "description": "Title of the window when cropped to a window.",
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "mime_type",
+       "source",
+       "width",
+       "height",
+       "coordinate_width",
+       "coordinate_height",
+       "scale",
+       "resized",
+       "bytes",
+       "original_bytes",
+       "max_bytes",
+       "format",
+       "quality"
+      ],
+      "type": "object"
+     },
+     "TreeSpill": {
+      "description": "Where the full tree went when it was too large to return inline.",
+      "properties": {
+       "bytes": {
+        "description": "File size in bytes.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "inline_node_count": {
+        "description": "Nodes returned inline, from the start of the tree.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "node_count": {
+        "description": "Nodes in the file.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "path": {
+        "description": "JSON array of every compacted node, with the same indices as the cached snapshot.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "path",
+       "node_count",
+       "bytes",
+       "inline_node_count"
+      ],
+      "type": "object"
+     },
+     "WireNode": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/MinimalNode"
+       },
+       {
+        "$ref": "#/$defs/CompactNode"
+       },
+       {
+        "$ref": "#/$defs/AccessibilityNode"
+       }
+      ],
+      "description": "A node as any encoding, for the output schema."
+     }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "accessibility_error": {
+      "description": "Post-action AT-SPI error when a requested `include_tree=true` capture failed.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "accessibility_tree": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/AccessibilityTree"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action compacted AT-SPI accessibility tree when `include_tree=true` was requested."
+     },
+     "accessibility_tree_partial": {
+      "description": "True when the post-action accessibility_tree holds only its leading\nnodes (too large to return inline, or cut by max_tree_bytes), whether\nor not the spill file could be written.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "accessibility_tree_raw_count": {
+      "description": "Raw AT-SPI node count before compaction when `include_tree=true` was requested.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "accessibility_tree_spill": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/TreeSpill"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Set when the post-action tree was too large to return inline: the whole\ntree is in this private file, with the same element_index values."
+     },
+     "accessibility_tree_truncated": {
+      "description": "True when the post-action accessibility tree hit traversal limits.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "action": {
+      "type": "string"
+     },
+     "background": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/BackgroundReport"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "For a call that asked for background delivery: whether a background\nroute delivered it, or why not."
+     },
+     "implemented": {
+      "type": "boolean"
+     },
+     "message": {
+      "type": "string"
+     },
+     "ok": {
+      "type": "boolean"
+     },
+     "screenshot": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ScreenshotSummary"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action screenshot metadata when `screenshot_after` was requested; the image itself is the first `image` content block, or the file at `file_path` when `screenshot_file_path` was given."
+     },
+     "screenshot_error": {
+      "description": "Post-action screenshot capture error when a requested `screenshot_after` capture failed.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "snapshot_id": {
+      "description": "Names the post-action tree, which replaced the action's snapshot. Pass\nit with element_index actions on that tree.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "tree_scoped": {
+      "description": "True when the post-action accessibility tree was scoped to the target app/window.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "ok",
+     "implemented",
+     "action",
+     "message"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": true
+   }
+  },
+  "scroll": {
+   "name": "scroll",
+   "description": "Scroll an element, window, or point in a direction by a number of pages (5 wheel notches per page). With a window target and no x/y/element_index, scrolls at the centre of the targeted window; with no point or target, at the current pointer. A window target is raised and focused first; nothing is sent when focus cannot be verified. With delivery=\"background\", the point goes to the target window, in screenshot capture pixels or window-relative with relative=true, through a pointer of the server's own where the desktop has one, and the user's pointer stays where it is. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
+   "inputSchema": {
+    "$defs": {
+     "KeyboardDelivery": {
+      "description": "How type_text and press_key deliver input.",
+      "oneOf": [
+       {
+        "const": "focus",
+        "description": "Focus the target window, then type into it.",
+        "type": "string"
+       },
+       {
+        "const": "background",
+        "description": "Leave the user's keyboard focus alone and deliver through a route the\ncall names.",
+        "type": "string"
+       }
+      ]
+     },
+     "NodeDetail": {
+      "description": "How much of each node a result carries.",
+      "oneOf": [
+       {
+        "const": "minimal",
+        "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+        "type": "string"
+       },
+       {
+        "const": "compact",
+        "description": "Empty and default fields left out; actions by name.",
+        "type": "string"
+       },
+       {
+        "const": "full",
+        "description": "Every field, with action descriptions and keybindings.",
+        "type": "string"
+       }
+      ]
+     },
+     "ScreenshotOutputFormat": {
+      "enum": [
+       "png",
+       "jpeg"
+      ],
+      "type": "string"
+     }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "app_id": {
+      "default": null,
+      "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment. A segment that matches several apps is\nrejected.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "delivery": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/KeyboardDelivery"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "\"background\" sends the input through the agent's own pointer, so the\nuser's pointer and keyboard focus stay where they are: on X11 without\na window manager (an XInput 2 master pointer) and on sway 1.10 or later\n(a transient seat). On GNOME and KDE Plasma Wayland a virtual pen (a touch pan for\nscroll) leaves the user's pointer alone, but a click still focuses the\nwindow, and apps without tablet support ignore it. Needs a window\ntarget and x and y over that window, in screenshot capture pixels or,\nwith relative=true, from the window screenshot's crop origin; an\nelement has no background route. Elsewhere the\nfirst such call in a server session sends nothing and returns a\nnotice; repeated, and for every later such call, it goes through the\nuser's pointer as with \"focus\". Default: \"focus\"."
+     },
+     "direction": {
+      "description": "up, down, left or right (case-insensitive).",
+      "type": "string"
+     },
+     "element_index": {
+      "default": null,
+      "description": "Element index from the latest get_app_state or include_tree snapshot.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "format": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ScreenshotOutputFormat"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+     },
+     "include_tree": {
+      "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "max_bytes": {
+      "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_height": {
+      "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_tree_bytes": {
+      "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_width": {
+      "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "pages": {
+      "default": null,
+      "description": "Distance in pages (default 1), 5 wheel notches each. The sign is\nignored (direction sets it), and any value sends at least one notch.",
+      "format": "double",
+      "maximum": 100,
+      "minimum": -100,
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "pid": {
+      "default": null,
+      "description": "Process id. It must match exactly one window.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "quality": {
+      "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+      "maximum": 95,
+      "minimum": 1,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "relative": {
+      "default": null,
+      "description": "Interpret `x`/`y` from the clipped window screenshot crop origin, in\ncoordinate pixels before preview resizing. Divide preview pixels by its\nscale first. This is not a toolkit widget or raw GDK surface origin.\nRequires a window target; missing targets are rejected.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "scale": {
+      "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+      "format": "float",
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "screenshot_after": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "enum": [
+         "window",
+         "screen"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture."
+     },
+     "screenshot_file_path": {
+      "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "snapshot_id": {
+      "default": null,
+      "description": "snapshot_id of the get_app_state or include_tree result the\nelement_index comes from. If a later snapshot replaced it, the call\nis refused before any input. Without it, the element resolves in the\nlatest snapshot.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "tree_detail": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/NodeDetail"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+     },
+     "window_id": {
+      "default": null,
+      "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, pid, app_id, wm_class, window_title.",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "window_title": {
+      "default": null,
+      "description": "Window title substring, ignoring ASCII case. When several windows\nmatch, the first wins.\nThis tool names the field window_title; a title field is ignored.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "wm_class": {
+      "default": null,
+      "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match, the first wins.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "x": {
+      "default": null,
+      "description": "Point x to scroll at in raw screenshot capture pixels: the coordinate_width and\ncoordinate_height space. Divide preview pixels by the screenshot scale\nfirst. With relative=true, measured from the window screenshot's crop origin.\nWithout x/y or element_index, the target window's centre, or the pointer.",
+      "format": "int32",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "y": {
+      "default": null,
+      "description": "Point y to scroll at in raw screenshot capture pixels: the coordinate_width and\ncoordinate_height space. Divide preview pixels by the screenshot scale\nfirst. With relative=true, measured from the window screenshot's crop origin.",
+      "format": "int32",
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "direction"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "$defs": {
+     "AccessibilityAction": {
+      "properties": {
+       "description": {
+        "type": "string"
+       },
+       "index": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "keybinding": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "index",
+       "name",
+       "description",
+       "keybinding"
+      ],
+      "type": "object"
+     },
+     "AccessibilityNode": {
+      "properties": {
+       "actions": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityAction"
+        },
+        "type": "array"
+       },
+       "bounds": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/Bounds"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "child_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "depth": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "description": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "index": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "object_ref": {
+        "type": "string"
+       },
+       "parent_index": {
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "supports_editable_text": {
+        "type": "boolean"
+       },
+       "text": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityText"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "value": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityValue"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "parent_index",
+       "depth",
+       "object_ref",
+       "role",
+       "name",
+       "description",
+       "child_count",
+       "bounds",
+       "states",
+       "actions",
+       "value",
+       "text",
+       "supports_editable_text"
+      ],
+      "type": "object"
+     },
+     "AccessibilityText": {
+      "properties": {
+       "caret_offset": {
+        "format": "int32",
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "character_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "content": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "selections": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityTextSelection"
+        },
+        "type": "array"
+       },
+       "truncated": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "character_count",
+       "caret_offset",
+       "content",
+       "truncated",
+       "selections"
+      ],
+      "type": "object"
+     },
+     "AccessibilityTextSelection": {
+      "properties": {
+       "end_offset": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "start_offset": {
+        "format": "int32",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "start_offset",
+       "end_offset"
+      ],
+      "type": "object"
+     },
+     "AccessibilityTree": {
+      "items": {
+       "$ref": "#/$defs/WireNode"
+      },
+      "type": "array"
+     },
+     "AccessibilityValue": {
+      "properties": {
+       "current": {
+        "format": "double",
+        "type": "number"
+       },
+       "maximum": {
+        "format": "double",
+        "type": "number"
+       },
+       "minimum": {
+        "format": "double",
+        "type": "number"
+       },
+       "minimum_increment": {
+        "format": "double",
+        "type": "number"
+       },
+       "text": {
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "current",
+       "minimum",
+       "maximum",
+       "minimum_increment",
+       "text"
+      ],
+      "type": "object"
+     },
+     "BackgroundReport": {
+      "description": "How a call that asked for background delivery was delivered.",
+      "properties": {
+       "delivered": {
+        "description": "False on the one-time notice: nothing was sent.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "reason": {
+        "description": "Why no background route serves the call (on the notice).",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "requested": {
+        "description": "The call asked for background delivery.",
+        "type": "boolean"
+       },
+       "retry_to_continue": {
+        "description": "Repeat the same call to send it through normal focused input.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "route": {
+        "description": "The background route used: atspi-element, devtools-tab, terminal,\nx11-master, sway-transient-seat, hyprland-send-key-state, gnome-pen,\ngnome-touch, kwin-pen or kwin-touch.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "used": {
+        "description": "A background route delivered the input. False: the input went, or\nwould go, through the user's keyboard focus and pointer.",
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "requested",
+       "used"
+      ],
+      "type": "object"
+     },
+     "Bounds": {
+      "properties": {
+       "height": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "width": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "x": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "y": {
+        "format": "int32",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "width",
+       "height"
+      ],
+      "type": "object"
+     },
+     "CompactNode": {
+      "description": "One node in the compact encoding. Missing fields are null, empty, zero or\nfalse; `actions` lists action names in AT-SPI index order.",
+      "properties": {
+       "actions": {
+        "description": "Action names; pass one as perform_action's action.",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "bounds": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/Bounds"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "child_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "depth": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "description": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "index": {
+        "description": "Pass as element_index to click, perform_action, set_value and scroll.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "object_ref": {
+        "description": "Pass as element_identifier to address this element directly.",
+        "type": "string"
+       },
+       "parent_index": {
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "supports_editable_text": {
+        "type": "boolean"
+       },
+       "text": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/CompactText"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "value": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityValue"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "depth",
+       "object_ref",
+       "role"
+      ],
+      "type": "object"
+     },
+     "CompactText": {
+      "description": "AT-SPI text in the compact encoding. A caret is reported only for\neditable text.",
+      "properties": {
+       "caret_offset": {
+        "format": "int32",
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "character_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "content": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "selections": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityTextSelection"
+        },
+        "type": "array"
+       },
+       "truncated": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "character_count"
+      ],
+      "type": "object"
+     },
+     "MinimalNode": {
+      "description": "One node in the minimal encoding: enough to choose an element and act on\nit by element_index, and to read what it says.",
+      "properties": {
+       "index": {
+        "description": "Pass as element_index to click, perform_action, set_value and scroll.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "description": "States other than the routine ones (enabled, visible, showing, ...).",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "text": {
+        "description": "The node's text, when it says more than its name. U+FFFC child\nplaceholders are removed.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "value": {
+        "description": "Current value of a slider, spin button or progress bar.",
+        "format": "double",
+        "type": [
+         "number",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "role"
+      ],
+      "type": "object"
+     },
+     "ScreenshotOutputFormat": {
+      "enum": [
+       "png",
+       "jpeg"
+      ],
+      "type": "string"
+     },
+     "ScreenshotSummary": {
+      "description": "Screenshot metadata for `get_app_state` and post-action captures. The image\nbytes travel as a separate `image` content block (issue #145), not inside\nthis JSON, or are saved to `file_path` (issue #446).",
+      "properties": {
+       "bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "coordinate_height": {
+        "description": "Coordinate-space height before payload downscaling.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "coordinate_width": {
+        "description": "Coordinate-space width before payload downscaling.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "cropped_to_window": {
+        "description": "True when a post-action screenshot was cropped to a target or focused window.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "file_path": {
+        "description": "The file the image was saved to when screenshot_file_path was given;\nno image content block is returned then. bytes is its size.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "format": {
+        "$ref": "#/$defs/ScreenshotOutputFormat"
+       },
+       "height": {
+        "description": "Height of the returned image payload.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "max_bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "mime_type": {
+        "type": "string"
+       },
+       "original_bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "quality": {
+        "maximum": 255,
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "resized": {
+        "type": "boolean"
+       },
+       "scale": {
+        "description": "Returned pixels per coordinate-space pixel.",
+        "format": "float",
+        "type": "number"
+       },
+       "source": {
+        "type": "string"
+       },
+       "width": {
+        "description": "Width of the returned image payload.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "window_title": {
+        "description": "Title of the window when cropped to a window.",
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "mime_type",
+       "source",
+       "width",
+       "height",
+       "coordinate_width",
+       "coordinate_height",
+       "scale",
+       "resized",
+       "bytes",
+       "original_bytes",
+       "max_bytes",
+       "format",
+       "quality"
+      ],
+      "type": "object"
+     },
+     "TreeSpill": {
+      "description": "Where the full tree went when it was too large to return inline.",
+      "properties": {
+       "bytes": {
+        "description": "File size in bytes.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "inline_node_count": {
+        "description": "Nodes returned inline, from the start of the tree.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "node_count": {
+        "description": "Nodes in the file.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "path": {
+        "description": "JSON array of every compacted node, with the same indices as the cached snapshot.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "path",
+       "node_count",
+       "bytes",
+       "inline_node_count"
+      ],
+      "type": "object"
+     },
+     "WireNode": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/MinimalNode"
+       },
+       {
+        "$ref": "#/$defs/CompactNode"
+       },
+       {
+        "$ref": "#/$defs/AccessibilityNode"
+       }
+      ],
+      "description": "A node as any encoding, for the output schema."
+     }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "accessibility_error": {
+      "description": "Post-action AT-SPI error when a requested `include_tree=true` capture failed.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "accessibility_tree": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/AccessibilityTree"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action compacted AT-SPI accessibility tree when `include_tree=true` was requested."
+     },
+     "accessibility_tree_partial": {
+      "description": "True when the post-action accessibility_tree holds only its leading\nnodes (too large to return inline, or cut by max_tree_bytes), whether\nor not the spill file could be written.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "accessibility_tree_raw_count": {
+      "description": "Raw AT-SPI node count before compaction when `include_tree=true` was requested.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "accessibility_tree_spill": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/TreeSpill"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Set when the post-action tree was too large to return inline: the whole\ntree is in this private file, with the same element_index values."
+     },
+     "accessibility_tree_truncated": {
+      "description": "True when the post-action accessibility tree hit traversal limits.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "action": {
+      "type": "string"
+     },
+     "background": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/BackgroundReport"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "For a call that asked for background delivery: whether a background\nroute delivered it, or why not."
+     },
+     "implemented": {
+      "type": "boolean"
+     },
+     "message": {
+      "type": "string"
+     },
+     "ok": {
+      "type": "boolean"
+     },
+     "screenshot": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ScreenshotSummary"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action screenshot metadata when `screenshot_after` was requested; the image itself is the first `image` content block, or the file at `file_path` when `screenshot_file_path` was given."
+     },
+     "screenshot_error": {
+      "description": "Post-action screenshot capture error when a requested `screenshot_after` capture failed.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "snapshot_id": {
+      "description": "Names the post-action tree, which replaced the action's snapshot. Pass\nit with element_index actions on that tree.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "tree_scoped": {
+      "description": "True when the post-action accessibility tree was scoped to the target app/window.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "ok",
+     "implemented",
+     "action",
+     "message"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": true
+   }
+  },
+  "type_text": {
+   "name": "type_text",
+   "description": "Type literal text using keyboard input, optionally after focusing a target window or terminal selector. Keyboard success confirms dispatch, not field-content verification; re-observe the target before retrying. On GNOME, when a configured keyboard layout group cannot type a character of the text, the text goes into the focused editable field of the verified target window through AT-SPI EditableText instead: inserted at the caret, replacing a selection, and reported as ok only when the field reads it back with the rest unchanged. Password fields, text with a newline, tab or other control character, and focus outside an editable field of that active window keep the refusal. Pass paste_fallback=true on GNOME Wayland to try AT-SPI first and use portal clipboard paste when no AT-SPI edit is possible; every offered clipboard MIME type is restored, a newer owner is left unchanged, and paste success confirms dispatch only. Pass delivery=\"background\" (the default when an element or browser_tab is named) to leave the user's keyboard focus alone: input goes to a named element through AT-SPI, to a browser tab over a DevTools port the user opened (COMPUTER_USE_LINUX_DEVTOOLS), or to a terminal's program through tmux; when no route serves the target (the reason says which setting or desktop would open one), the first such call in a server session sends nothing and returns a notice (background.retry_to_continue=true); repeating it, and every later such call, goes through normal focused input and reports background.used=false. The result's background field names the route used. Into a named element the text goes in at its caret (or end) and must read back; a password field is filled unverified. X11 xdotool can silently substitute symbols under non-US or changing XKB layouts; inspect the text before pressing Enter or submitting it. The wtype backend rejects NUL and text over 131071 UTF-8 bytes before focus or indicators. On Hyprland, confirmed password fields are rejected, and ambiguous fields and terminals use private stdin for at most 100 Unicode characters per call. Pass screenshot_after (true, \"screen\", or \"window\") or include_tree=true to return post-action observation in the same result.",
+   "inputSchema": {
+    "$defs": {
+     "KeyboardDelivery": {
+      "description": "How type_text and press_key deliver input.",
+      "oneOf": [
+       {
+        "const": "focus",
+        "description": "Focus the target window, then type into it.",
+        "type": "string"
+       },
+       {
+        "const": "background",
+        "description": "Leave the user's keyboard focus alone and deliver through a route the\ncall names.",
+        "type": "string"
+       }
+      ]
+     },
+     "NodeDetail": {
+      "description": "How much of each node a result carries.",
+      "oneOf": [
+       {
+        "const": "minimal",
+        "description": "index, role, name, text that differs from the name, a value, and only\nthe states that tell nodes apart (focused, checked, expanded, ...).\nThe smallest encoding; element_index actions work on it unchanged.",
+        "type": "string"
+       },
+       {
+        "const": "compact",
+        "description": "Empty and default fields left out; actions by name.",
+        "type": "string"
+       },
+       {
+        "const": "full",
+        "description": "Every field, with action descriptions and keybindings.",
+        "type": "string"
+       }
+      ]
+     },
+     "ScreenshotOutputFormat": {
+      "enum": [
+       "png",
+       "jpeg"
+      ],
+      "type": "string"
+     }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "app_id": {
+      "default": null,
+      "description": "Application id, ignoring ASCII case: the full desktop id, or its last\ndot-separated segment outside a terminal match. A segment that matches several apps is\nrejected.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "browser_tab": {
+      "default": null,
+      "description": "Background delivery to a browser tab over DevTools: a target id, or a\ncase-insensitive substring of one page's URL or title. Needs\nCOMPUTER_USE_LINUX_DEVTOOLS (the loopback port of a browser the user\nstarted with --remote-debugging-port, or its DevToolsActivePort\nfile). Input goes to the tab's focused element.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "delivery": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/KeyboardDelivery"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "\"focus\" focuses the target window and types into it. \"background\"\nleaves the user's keyboard focus where it is and delivers through the\nroute the call names: an element (element_index, element_identifier\nor role/name/states), a browser_tab, or a terminal (tty, terminal_pid,\nterminal_command, terminal_cwd, or a terminal window) whose program\nruns in tmux. When no route serves the target, the first such call in\na server session sends nothing and returns a notice; repeated, and\nfor every later such call, the input goes through normal focused\ninput (an element gets keyboard focus first, a browser_tab targets\nthe one window whose title contains it). A wrong or ambiguous target is still an\nerror. Default: \"background\" when an element or browser_tab is named,\nelse \"focus\"."
+     },
+     "element_identifier": {
+      "default": null,
+      "description": "A node's object_ref from get_app_state or get_tree_page, for\nbackground delivery to that element. Wins over element_index and the\nselectors.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "element_index": {
+      "default": null,
+      "description": "Background delivery to an element: its element_index from the latest\nget_app_state or include_tree snapshot. type_text inserts at its caret\n(or end) through AT-SPI EditableText and reads it back; press_key runs\nthe AT-SPI action the key means (Enter or space on a button or menu\nitem, space on a check box, radio button or toggle, Enter on a link\nor on a single-line field with an activate action).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "format": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ScreenshotOutputFormat"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action screenshot image format (default png). Use jpeg with quality to trade exact pixels for smaller payloads."
+     },
+     "include_tree": {
+      "description": "Include a fresh compacted AT-SPI accessibility tree snapshot after the action (default false). Also refreshes cached element_index values.\nIt reads at most 1000 nodes and depth 32; when accessibility_tree_truncated\nis true, call get_app_state with a higher max_nodes.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "max_bytes": {
+      "description": "Maximum returned post-action screenshot image bytes before base64 (default 2 MiB, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_height": {
+      "description": "Maximum returned post-action screenshot height in pixels (default 1920, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_tree_bytes": {
+      "description": "Most bytes of include_tree nodes to return inline. 0 returns none: the\nwhole tree is still cached, so get_tree_page searches it and\nelement_index actions work on it. The action's own result is unchanged.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "max_width": {
+      "description": "Maximum returned post-action screenshot width in pixels (default 1920, hard-capped).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "name": {
+      "default": null,
+      "description": "Background delivery to the element whose accessible name contains\nthis, ignoring case.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "paste_fallback": {
+      "default": false,
+      "description": "On GNOME Wayland, use portal clipboard paste when verified AT-SPI\ncannot insert the text. The previous clipboard is restored afterwards.",
+      "type": "boolean"
+     },
+     "pid": {
+      "default": null,
+      "description": "Process id. It must match exactly one window.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "quality": {
+      "description": "JPEG quality from 1 to 95 (default 80) for post-action screenshots. Ignored for png.",
+      "maximum": 95,
+      "minimum": 1,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "role": {
+      "default": null,
+      "description": "Background delivery to the element whose AT-SPI role contains this,\nignoring case (with name and states, it must match one element).",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "scale": {
+      "description": "Additional downscale factor from 0.0 to 1.0, applied before max dimensions.",
+      "format": "float",
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "screenshot_after": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "enum": [
+         "window",
+         "screen"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Capture and return a post-action screenshot in the same result: `true` or\n`\"screen\"` captures the full desktop; `\"window\"` crops to the action's\ntarget window (or the focused window when untargeted); `false` disables capture."
+     },
+     "screenshot_file_path": {
+      "description": "Save the post-action screenshot to this absolute path instead of\nreturning it as image content; needs screenshot_after. The parent\ndirectory must exist, and the extension must match format (.png, or\n.jpg/.jpeg for jpeg). The file must not exist: file output creates a\nnew file and never replaces one. Refused over HTTP (mcp --listen). A\nfailed write is reported in screenshot_error, and the action's ok stays\ntrue.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "snapshot_id": {
+      "default": null,
+      "description": "snapshot_id of the result element_index or the selector comes from.\nIf a later snapshot replaced it, the call is refused before input.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "states": {
+      "default": [],
+      "description": "AT-SPI states the background target element must all have.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "terminal_command": {
+      "default": null,
+      "description": "Substring of the command name or command line of a terminal's shell\nor foreground process, ignoring ASCII case.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "terminal_cwd": {
+      "default": null,
+      "description": "Working directory of a terminal's shell or foreground process: an\nabsolute path, or a trailing path such as project/src.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "terminal_pid": {
+      "default": null,
+      "description": "Pid of the shell or foreground process on a terminal's tty, not the\nterminal emulator (use pid for that).",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "text": {
+      "description": "Literal text to type, sent as characters, not as key names.",
+      "type": "string"
+     },
+     "title": {
+      "default": null,
+      "description": "Window title substring, ignoring ASCII case. When several windows\nmatch outside a terminal match, the first wins.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "tree_detail": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/NodeDetail"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Node encoding of the include_tree tree: \"minimal\", \"compact\" (the\ndefault) or \"full\". get_tree_page pages it in the same encoding."
+     },
+     "tty": {
+      "default": null,
+      "description": "Terminal tty: /dev/pts/N, pts/N or N.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "window_id": {
+      "default": null,
+      "description": "Window id from a recent list_windows. The first target field set\ndecides, in this order: window_id, terminal fields, pid, app_id,\nwm_class, title. With a terminal field, pid, app_id, wm_class and title\nonly narrow the terminal match, which must name one window.",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "wm_class": {
+      "default": null,
+      "description": "Window manager class, an exact match ignoring ASCII case. When several\nwindows match outside a terminal match, the first wins.",
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "type": "object"
+   },
+   "outputSchema": {
+    "$defs": {
+     "AccessibilityAction": {
+      "properties": {
+       "description": {
+        "type": "string"
+       },
+       "index": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "keybinding": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "index",
+       "name",
+       "description",
+       "keybinding"
+      ],
+      "type": "object"
+     },
+     "AccessibilityNode": {
+      "properties": {
+       "actions": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityAction"
+        },
+        "type": "array"
+       },
+       "bounds": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/Bounds"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "child_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "depth": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "description": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "index": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "object_ref": {
+        "type": "string"
+       },
+       "parent_index": {
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "supports_editable_text": {
+        "type": "boolean"
+       },
+       "text": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityText"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "value": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityValue"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "parent_index",
+       "depth",
+       "object_ref",
+       "role",
+       "name",
+       "description",
+       "child_count",
+       "bounds",
+       "states",
+       "actions",
+       "value",
+       "text",
+       "supports_editable_text"
+      ],
+      "type": "object"
+     },
+     "AccessibilityText": {
+      "properties": {
+       "caret_offset": {
+        "format": "int32",
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "character_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "content": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "selections": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityTextSelection"
+        },
+        "type": "array"
+       },
+       "truncated": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "character_count",
+       "caret_offset",
+       "content",
+       "truncated",
+       "selections"
+      ],
+      "type": "object"
+     },
+     "AccessibilityTextSelection": {
+      "properties": {
+       "end_offset": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "start_offset": {
+        "format": "int32",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "start_offset",
+       "end_offset"
+      ],
+      "type": "object"
+     },
+     "AccessibilityTree": {
+      "items": {
+       "$ref": "#/$defs/WireNode"
+      },
+      "type": "array"
+     },
+     "AccessibilityValue": {
+      "properties": {
+       "current": {
+        "format": "double",
+        "type": "number"
+       },
+       "maximum": {
+        "format": "double",
+        "type": "number"
+       },
+       "minimum": {
+        "format": "double",
+        "type": "number"
+       },
+       "minimum_increment": {
+        "format": "double",
+        "type": "number"
+       },
+       "text": {
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "current",
+       "minimum",
+       "maximum",
+       "minimum_increment",
+       "text"
+      ],
+      "type": "object"
+     },
+     "BackgroundReport": {
+      "description": "How a call that asked for background delivery was delivered.",
+      "properties": {
+       "delivered": {
+        "description": "False on the one-time notice: nothing was sent.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "reason": {
+        "description": "Why no background route serves the call (on the notice).",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "requested": {
+        "description": "The call asked for background delivery.",
+        "type": "boolean"
+       },
+       "retry_to_continue": {
+        "description": "Repeat the same call to send it through normal focused input.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "route": {
+        "description": "The background route used: atspi-element, devtools-tab, terminal,\nx11-master, sway-transient-seat, hyprland-send-key-state, gnome-pen,\ngnome-touch, kwin-pen or kwin-touch.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "used": {
+        "description": "A background route delivered the input. False: the input went, or\nwould go, through the user's keyboard focus and pointer.",
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "requested",
+       "used"
+      ],
+      "type": "object"
+     },
+     "Bounds": {
+      "properties": {
+       "height": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "width": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "x": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "y": {
+        "format": "int32",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "width",
+       "height"
+      ],
+      "type": "object"
+     },
+     "CompactNode": {
+      "description": "One node in the compact encoding. Missing fields are null, empty, zero or\nfalse; `actions` lists action names in AT-SPI index order.",
+      "properties": {
+       "actions": {
+        "description": "Action names; pass one as perform_action's action.",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "bounds": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/Bounds"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "child_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "depth": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "description": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "index": {
+        "description": "Pass as element_index to click, perform_action, set_value and scroll.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "object_ref": {
+        "description": "Pass as element_identifier to address this element directly.",
+        "type": "string"
+       },
+       "parent_index": {
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "supports_editable_text": {
+        "type": "boolean"
+       },
+       "text": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/CompactText"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "value": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/AccessibilityValue"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "depth",
+       "object_ref",
+       "role"
+      ],
+      "type": "object"
+     },
+     "CompactText": {
+      "description": "AT-SPI text in the compact encoding. A caret is reported only for\neditable text.",
+      "properties": {
+       "caret_offset": {
+        "format": "int32",
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "character_count": {
+        "format": "int32",
+        "type": "integer"
+       },
+       "content": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "selections": {
+        "items": {
+         "$ref": "#/$defs/AccessibilityTextSelection"
+        },
+        "type": "array"
+       },
+       "truncated": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "character_count"
+      ],
+      "type": "object"
+     },
+     "MinimalNode": {
+      "description": "One node in the minimal encoding: enough to choose an element and act on\nit by element_index, and to read what it says.",
+      "properties": {
+       "index": {
+        "description": "Pass as element_index to click, perform_action, set_value and scroll.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "role": {
+        "type": "string"
+       },
+       "states": {
+        "description": "States other than the routine ones (enabled, visible, showing, ...).",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "text": {
+        "description": "The node's text, when it says more than its name. U+FFFC child\nplaceholders are removed.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "value": {
+        "description": "Current value of a slider, spin button or progress bar.",
+        "format": "double",
+        "type": [
+         "number",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "index",
+       "role"
+      ],
+      "type": "object"
+     },
+     "ScreenshotOutputFormat": {
+      "enum": [
+       "png",
+       "jpeg"
+      ],
+      "type": "string"
+     },
+     "ScreenshotSummary": {
+      "description": "Screenshot metadata for `get_app_state` and post-action captures. The image\nbytes travel as a separate `image` content block (issue #145), not inside\nthis JSON, or are saved to `file_path` (issue #446).",
+      "properties": {
+       "bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "coordinate_height": {
+        "description": "Coordinate-space height before payload downscaling.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "coordinate_width": {
+        "description": "Coordinate-space width before payload downscaling.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "cropped_to_window": {
+        "description": "True when a post-action screenshot was cropped to a target or focused window.",
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "file_path": {
+        "description": "The file the image was saved to when screenshot_file_path was given;\nno image content block is returned then. bytes is its size.",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "format": {
+        "$ref": "#/$defs/ScreenshotOutputFormat"
+       },
+       "height": {
+        "description": "Height of the returned image payload.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "max_bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "mime_type": {
+        "type": "string"
+       },
+       "original_bytes": {
+        "minimum": 0,
+        "type": "integer"
+       },
+       "quality": {
+        "maximum": 255,
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "resized": {
+        "type": "boolean"
+       },
+       "scale": {
+        "description": "Returned pixels per coordinate-space pixel.",
+        "format": "float",
+        "type": "number"
+       },
+       "source": {
+        "type": "string"
+       },
+       "width": {
+        "description": "Width of the returned image payload.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "window_title": {
+        "description": "Title of the window when cropped to a window.",
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "mime_type",
+       "source",
+       "width",
+       "height",
+       "coordinate_width",
+       "coordinate_height",
+       "scale",
+       "resized",
+       "bytes",
+       "original_bytes",
+       "max_bytes",
+       "format",
+       "quality"
+      ],
+      "type": "object"
+     },
+     "TreeSpill": {
+      "description": "Where the full tree went when it was too large to return inline.",
+      "properties": {
+       "bytes": {
+        "description": "File size in bytes.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "inline_node_count": {
+        "description": "Nodes returned inline, from the start of the tree.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "node_count": {
+        "description": "Nodes in the file.",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "path": {
+        "description": "JSON array of every compacted node, with the same indices as the cached snapshot.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "path",
+       "node_count",
+       "bytes",
+       "inline_node_count"
+      ],
+      "type": "object"
+     },
+     "WireNode": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/MinimalNode"
+       },
+       {
+        "$ref": "#/$defs/CompactNode"
+       },
+       {
+        "$ref": "#/$defs/AccessibilityNode"
+       }
+      ],
+      "description": "A node as any encoding, for the output schema."
+     }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "accessibility_error": {
+      "description": "Post-action AT-SPI error when a requested `include_tree=true` capture failed.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "accessibility_tree": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/AccessibilityTree"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action compacted AT-SPI accessibility tree when `include_tree=true` was requested."
+     },
+     "accessibility_tree_partial": {
+      "description": "True when the post-action accessibility_tree holds only its leading\nnodes (too large to return inline, or cut by max_tree_bytes), whether\nor not the spill file could be written.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "accessibility_tree_raw_count": {
+      "description": "Raw AT-SPI node count before compaction when `include_tree=true` was requested.",
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "accessibility_tree_spill": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/TreeSpill"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Set when the post-action tree was too large to return inline: the whole\ntree is in this private file, with the same element_index values."
+     },
+     "accessibility_tree_truncated": {
+      "description": "True when the post-action accessibility tree hit traversal limits.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "action": {
+      "type": "string"
+     },
+     "background": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/BackgroundReport"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "For a call that asked for background delivery: whether a background\nroute delivered it, or why not."
+     },
+     "implemented": {
+      "type": "boolean"
+     },
+     "message": {
+      "type": "string"
+     },
+     "ok": {
+      "type": "boolean"
+     },
+     "screenshot": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ScreenshotSummary"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Post-action screenshot metadata when `screenshot_after` was requested; the image itself is the first `image` content block, or the file at `file_path` when `screenshot_file_path` was given."
+     },
+     "screenshot_error": {
+      "description": "Post-action screenshot capture error when a requested `screenshot_after` capture failed.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "snapshot_id": {
+      "description": "Names the post-action tree, which replaced the action's snapshot. Pass\nit with element_index actions on that tree.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "tree_scoped": {
+      "description": "True when the post-action accessibility tree was scoped to the target app/window.",
+      "type": [
+       "boolean",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "ok",
+     "implemented",
+     "action",
+     "message"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": true
+   }
+  }
+ }
+}

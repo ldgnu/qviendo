@@ -1,0 +1,496 @@
+"""`qviendo doctor`: JSON environment report for v0.
+
+Never prints env values, tokens or secret headers. Only presence/absence and
+availability are reported; instructions are explicit for every blocker.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlparse
+
+from . import __version__
+from .config import FALLBACK_FREE_MODELS, PRIMARY_MODEL, PRIMARY_PROVIDER
+from .executor import build_cul_env, find_cul_binary
+from .human_input import evdev_status
+from .overlay import LAYER_SHELL_INSTRUCTION, check_overlay
+
+REQUIRED_BINARIES = {
+    "grim": "Instalar grim (captura wlroots/Sway).",
+    "wtype": "Instalar wtype (teclado Wayland).",
+    "swaymsg": "Instalar sway (swaymsg para ventanas/foco).",
+    "pw_record": "Instalar pipewire/pw-record (audio en v2).",
+    "ffmpeg": "Instalar ffmpeg (normalización de audio en v2).",
+}
+
+
+def _check(name: str, status: str, detail: dict | None = None, instruction: str | None = None, required: bool = True) -> dict:
+    return {
+        "status": status,
+        "required": required,
+        "detail": detail or {},
+        "instruction": instruction,
+    }
+
+
+def _binary_check(binary: str, instruction: str) -> dict:
+    path = shutil.which(binary)
+    if path:
+        return _check(binary, "ready", {"found": True, "path": path})
+    return _check(binary, "blocked", {"found": False}, instruction)
+
+
+def _uinput_check() -> dict:
+    path = "/dev/uinput"
+    if not os.path.exists(path):
+        return _check(
+            "uinput",
+            "blocked",
+            {"exists": False, "accessible": False},
+            "Ejecutar scripts/install-system.sh (dry-run por defecto) para regla udev "
+            "KERNEL==\"uinput\" GROUP=\"qviendo\" y modprobe uinput.",
+        )
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+        os.close(fd)
+        return _check("uinput", "ready", {"exists": True, "accessible": True})
+    except OSError as exc:
+        return _check(
+            "uinput",
+            "blocked",
+            {"exists": True, "accessible": False, "errno": exc.errno},
+            "Dar permiso de escritura a /dev/uinput con scripts/install-system.sh --apply "
+            "(grupo qviendo + regla udev, backup previo) y volver a iniciar sesión.",
+        )
+
+
+def _evdev_check() -> dict:
+    mod = evdev_status()
+    event_paths = sorted(Path("/dev/input").glob("event*"))
+    readable = 0
+    for p in event_paths:
+        try:
+            fd = os.open(str(p), os.O_RDONLY | os.O_NONBLOCK)
+            os.close(fd)
+            readable += 1
+        except OSError:
+            pass
+    detail = {
+        "module_available": bool(mod.get("available")),
+        "module_error": mod.get("error"),
+        "event_nodes": len(event_paths),
+        "readable_event_nodes": readable,
+    }
+    if not mod.get("available"):
+        return _check(
+            "evdev",
+            "blocked",
+            detail,
+            mod.get("instruction")
+            or "Instalar dev-python/evdev (portage) y reintentar.",
+        )
+    if readable == 0:
+        return _check(
+            "evdev",
+            "blocked",
+            detail,
+            "Sin permiso de lectura de /dev/input/event*: conceder ACL/logind o agregar "
+            "el usuario al grupo input (requiere cerrar sesión; input permite keylogging, "
+            "ver plan §9.3); mientras tanto la pausa por input humano queda deshabilitada.",
+        )
+    return _check("evdev", "ready", detail)
+
+
+def _gtk_layer_shell_check() -> dict:
+    info = check_overlay()
+    if info["ready"]:
+        return _check("gtk4_layer_shell", "ready", {"gtk4": True, "gtk4_layer_shell": True})
+    detail = {
+        "gtk4": info["gtk4"]["available"],
+        "gtk4_layer_shell": info["gtk4_layer_shell"]["available"],
+        "missing": info.get("missing", []),
+        "errors": {
+            "gtk4": info["gtk4"].get("error"),
+            "gtk4_layer_shell": info["gtk4_layer_shell"].get("error"),
+        },
+    }
+    return _check("gtk4_layer_shell", "blocked", detail, LAYER_SHELL_INSTRUCTION)
+
+
+def _cul_check() -> dict:
+    binary = find_cul_binary()
+    if not binary:
+        return _check(
+            "computer_use_linux",
+            "blocked",
+            {"binary_found": False},
+            "Instalar binario prebuilt verificado en ~/.local/bin/computer-use-linux "
+            "o `cargo install computer-use-linux --locked` (ver plan §9.2).",
+        )
+    env = build_cul_env()
+    try:
+        proc = subprocess.run(
+            [binary, "doctor"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=20,
+            check=False,
+            env=env,
+        )
+    except FileNotFoundError:
+        return _check(
+            "computer_use_linux",
+            "blocked",
+            {"binary_found": False},
+            "Instalar computer-use-linux en ~/.local/bin.",
+        )
+    except subprocess.TimeoutExpired:
+        return _check(
+            "computer_use_linux",
+            "blocked",
+            {"binary_found": True, "binary": binary, "timeout": True},
+            "`computer-use-linux doctor` excedió el timeout; reintentar manualmente "
+            "en la sesión gráfica.",
+        )
+    try:
+        report = json.loads(proc.stdout.decode("utf-8", "replace"))
+    except Exception:
+        return _check(
+            "computer_use_linux",
+            "blocked",
+            {
+                "binary_found": True,
+                "binary": binary,
+                "exit_code": proc.returncode,
+                "json_parse_error": True,
+            },
+            "`computer-use-linux doctor` no devolvió JSON; ejecutarlo manualmente "
+            "para ver el diagnóstico.",
+        )
+    readiness_raw = report.get("readiness") if isinstance(report, dict) else None
+    readiness = readiness_raw if isinstance(readiness_raw, dict) else {}
+    keys = (
+        "can_register_mcp_tools",
+        "can_build_accessibility_tree",
+        "can_send_development_input",
+        "can_query_windows",
+        "can_capture_screenshots",
+    )
+    summary = {k: readiness.get(k) for k in keys if k in readiness}
+    blockers = list(readiness.get("blockers") or [])
+    # v1 uses coordinate clicks: AT-SPI tree absence is a warning, not a blocker.
+    required_ok = all(
+        readiness.get(k) is True
+        for k in (
+            "can_register_mcp_tools",
+            "can_send_development_input",
+            "can_query_windows",
+        )
+    )
+    warnings = list(readiness.get("warnings") or [])
+    atspi_ok = readiness.get("can_build_accessibility_tree") is True
+    if not atspi_ok:
+        warnings.append(
+            "AT-SPI accessibility tree no disponible; clics/tipeo por coordenada siguen "
+            "funcionando (v1 no depende de árbol AT-SPI)."
+        )
+
+    def _blocker_text(item) -> str:
+        if isinstance(item, dict):
+            for key in ("message", "detail", "reason", "code"):
+                value = item.get(key)
+                if value:
+                    return str(value)
+            return json.dumps(item, ensure_ascii=False, sort_keys=True)
+        return str(item)
+
+    def _is_atspi_blocker(text: str) -> bool:
+        low = text.lower()
+        return any(
+            token in low
+            for token in ("at-spi", "atspi", "accessibility", "a11y", "toolkit-accessibility")
+        )
+
+    blocker_texts = [_blocker_text(b).strip() for b in blockers]
+    blocker_texts = [text for text in blocker_texts if text]
+    atspi_blockers = [text for text in blocker_texts if _is_atspi_blocker(text)]
+    other_blockers = [text for text in blocker_texts if not _is_atspi_blocker(text)]
+    for text in atspi_blockers:
+        warnings.append(f"Blocker AT-SPI tratado como warning (v1 usa coordenadas): {text}")
+
+    detail = {
+        "binary_found": True,
+        "binary": binary,
+        "exit_code": proc.returncode,
+        "readiness": summary,
+        "blockers": blockers,
+        "atspi_blockers": atspi_blockers,
+        "other_blockers": other_blockers,
+        "atspi_available": atspi_ok,
+        "warnings": warnings,
+    }
+    if required_ok and not other_blockers:
+        return _check("computer_use_linux", "ready", detail)
+    if other_blockers:
+        instruction = readiness.get("recommended_next_step") or (
+            "Resolver blockers de `computer-use-linux doctor`: "
+            + "; ".join(other_blockers)
+            + ". Revisar `computer-use-linux doctor` y `computer-use-linux setup`."
+        )
+        return _check("computer_use_linux", "blocked", detail, instruction)
+    instruction = readiness.get("recommended_next_step") or (
+        "Ejecutar `computer-use-linux setup`/setup_accessibility en la sesión gráfica "
+        "para habilitar AT-SPI y revisar `computer-use-linux doctor`."
+    )
+    return _check("computer_use_linux", "blocked", detail, instruction)
+
+
+def _run_opencode_models() -> tuple[list[dict] | None, str | None]:
+    binary = shutil.which("opencode")
+    if not binary:
+        return None, "opencode no encontrado en PATH; instalar/actualizar opencode v2."
+    try:
+        proc = subprocess.run(
+            [binary, "api", "GET", "/api/model"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=15,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "API local de opencode no respondió en 15s; ejecutar `opencode service status/start`."
+    if proc.returncode != 0:
+        return None, (
+            "API local de opencode no accesible (¿servicio caído?); ejecutar "
+            "`opencode service status` y `opencode service start`."
+        )
+    try:
+        payload = json.loads(proc.stdout.decode("utf-8", "replace"))
+    except Exception:
+        return None, "Respuesta de `opencode api GET /api/model` no es JSON; revisar opencode."
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        return None, "`/api/model` no devolvió lista de modelos; revisar versión de opencode."
+    return data, None
+
+
+def _opencode_checks() -> dict:
+    models, error = _run_opencode_models()
+    if models is None:
+        instruction = error or "API local de opencode no accesible."
+        api_check = _check("opencode_api", "blocked", {"reachable": False}, instruction)
+        primary_check = _check(
+            "opencode_model_primary",
+            "blocked",
+            {"model": PRIMARY_MODEL, "provider": PRIMARY_PROVIDER},
+            "Depende de opencode_api: iniciar el servicio de opencode v2.",
+        )
+        fallback_check = _check(
+            "opencode_fallbacks",
+            "blocked",
+            {"models": list(FALLBACK_FREE_MODELS)},
+            "Depende de opencode_api: iniciar el servicio de opencode v2.",
+        )
+        return {
+            "opencode_api": api_check,
+            "opencode_model_primary": primary_check,
+            "opencode_fallbacks": fallback_check,
+        }
+
+    index: dict[tuple[str, str], dict] = {}
+    for m in models:
+        if isinstance(m, dict):
+            index[(str(m.get("providerID")), str(m.get("modelID") or m.get("id")))] = m
+
+    primary = index.get((PRIMARY_PROVIDER, PRIMARY_MODEL))
+    api_detail = {
+        "reachable": True,
+        "models_count": len(models),
+        "opencode_go_models": sum(
+            1 for m in models if isinstance(m, dict) and m.get("providerID") == "opencode-go"
+        ),
+    }
+    api_check = _check("opencode_api", "ready", api_detail)
+
+    if primary:
+        caps = primary.get("capabilities") or {}
+        inputs = list(caps.get("input") or [])
+        primary_detail = {
+            "found": True,
+            "provider": PRIMARY_PROVIDER,
+            "model": PRIMARY_MODEL,
+            "input_modalities": inputs,
+            "supports_image": "image" in inputs,
+            "tools_capability": bool(caps.get("tools")),
+            "context_limit": (primary.get("limit") or {}).get("context"),
+        }
+        if "image" not in inputs:
+            primary_check = _check(
+                "opencode_model_primary",
+                "blocked",
+                primary_detail,
+                "El modelo primario no anuncia input image; revisar /api/model antes de v1.",
+            )
+        else:
+            primary_check = _check("opencode_model_primary", "ready", primary_detail)
+    else:
+        primary_check = _check(
+            "opencode_model_primary",
+            "blocked",
+            {"found": False, "provider": PRIMARY_PROVIDER, "model": PRIMARY_MODEL},
+            "Confirmar auth/OAuth de opencode-go y que /api/model exponga el modelo; "
+            "revisar `opencode service status`.",
+        )
+
+    found_fallbacks = []
+    missing_fallbacks = []
+    for fb in FALLBACK_FREE_MODELS:
+        m = index.get((PRIMARY_PROVIDER, fb))
+        if m:
+            found_fallbacks.append(fb)
+        else:
+            missing_fallbacks.append(fb)
+    fallback_detail = {
+        "found": found_fallbacks,
+        "missing": missing_fallbacks,
+        "expected": list(FALLBACK_FREE_MODELS),
+    }
+    if missing_fallbacks:
+        fallback_check = _check(
+            "opencode_fallbacks",
+            "blocked",
+            fallback_detail,
+            "Faltan modelos free de fallback en /api/model; actualizar opencode o "
+            "revisar auth de opencode-go.",
+        )
+    else:
+        fallback_check = _check("opencode_fallbacks", "ready", fallback_detail)
+
+    return {
+        "opencode_api": api_check,
+        "opencode_model_primary": primary_check,
+        "opencode_fallbacks": fallback_check,
+    }
+
+
+def _opencode_loopback_check() -> dict:
+    """Check that the running opencode server is bound to loopback only."""
+    binary = shutil.which("opencode")
+    if not binary:
+        return _check(
+            "opencode_loopback",
+            "blocked",
+            {"determined": False, "reason": "opencode binary not found"},
+            "Instalar opencode v2 y verificar que `opencode service status` reporte loopback.",
+            required=True,
+        )
+    try:
+        proc = subprocess.run(
+            [binary, "service", "status"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=8,
+            check=False,
+        )
+        raw = proc.stdout.decode("utf-8", "replace").strip().splitlines()
+        url = raw[0].strip() if raw else ""
+    except Exception as exc:  # noqa: BLE001
+        return _check(
+            "opencode_loopback",
+            "blocked",
+            {"determined": False, "error": str(exc)},
+            "No se pudo consultar `opencode service status`; iniciar/revisar el servicio "
+            "de opencode v2 y reintentar.",
+            required=True,
+        )
+    parsed = urlparse(url if "://" in url else f"http://{url}")
+    host = parsed.hostname or ""
+    port = parsed.port
+    loopback = host in ("127.0.0.1", "localhost", "::1")
+    detail = {"determined": bool(host), "host": host, "port": port, "loopback": loopback}
+    if loopback:
+        return _check("opencode_loopback", "ready", detail, None, required=True)
+    if not host:
+        return _check(
+            "opencode_loopback",
+            "blocked",
+            detail,
+            "No se pudo determinar el host de `opencode service status`; verificar el "
+            "servicio de opencode v2 y que escuche en 127.0.0.1.",
+            required=True,
+        )
+    return _check(
+        "opencode_loopback",
+        "blocked",
+        detail,
+        "Server opencode no está en loopback; reiniciar con `--hostname 127.0.0.1` "
+        "o usar el server dedicado de qviendo.",
+        required=True,
+    )
+
+
+def _gpu_check() -> dict:
+    """Informational GPU presence check (lspci / sysfs DRM / rocm-smi)."""
+    render_nodes = sorted(str(p) for p in Path("/sys/class/drm").glob("renderD*"))
+    cards = sorted(str(p) for p in Path("/sys/class/drm").glob("card[0-9]*"))
+    lspci = shutil.which("lspci")
+    rocm_smi = shutil.which("rocm-smi")
+    detail = {
+        "drm_cards": len(cards),
+        "render_nodes": render_nodes,
+        "lspci_present": bool(lspci),
+        "rocm_smi_present": bool(rocm_smi),
+        "present": bool(render_nodes or cards or lspci),
+    }
+    return _check("gpu", "optional", detail, None, required=False)
+
+
+def run_doctor() -> dict:
+    checks: dict[str, dict] = {}
+    for name, instruction in REQUIRED_BINARIES.items():
+        binary = name.replace("_", "-") if name == "pw_record" else name
+        checks[name] = _binary_check(binary, instruction)
+    checks["uinput"] = _uinput_check()
+    checks["evdev"] = _evdev_check()
+    checks["gtk4_layer_shell"] = _gtk_layer_shell_check()
+    checks["computer_use_linux"] = _cul_check()
+    checks.update(_opencode_checks())
+    checks["opencode_loopback"] = _opencode_loopback_check()
+    checks["gpu"] = _gpu_check()
+    freellm_present = bool(os.environ.get("FREELLMAPI_API_KEY"))
+    checks["freellmapi_api_key"] = _check(
+        "freellmapi_api_key",
+        "optional",
+        {"present": freellm_present, "value_read_or_printed": False},
+        None,
+        required=False,
+    )
+
+    blockers = [
+        name
+        for name, c in checks.items()
+        if c.get("required") and c.get("status") == "blocked"
+    ]
+    unexplained = [n for n in blockers if not checks[n].get("instruction")]
+    exit_code = 0 if not unexplained else 1
+    return {
+        "schema": 1,
+        "app": "qviendo",
+        "version": __version__,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "overall": {
+            "ready": not blockers,
+            "status": "ready" if not blockers else "blocked",
+            "blockers": blockers,
+            "all_blockers_have_instructions": not unexplained,
+            "exit_code": exit_code,
+        },
+        "checks": checks,
+    }
+
+
+__all__ = ["run_doctor"]
