@@ -56,6 +56,7 @@ class PendingConfirm:
     question: str | None = None
     reason: str | None = None
     action_type: str | None = None
+    overlay_modal_active: bool = False
 
 
 class Daemon:
@@ -68,8 +69,10 @@ class Daemon:
         allow_no_evdev: bool = False,
         repo_root: str | Path | None = None,
         session_limits=None,
+        overlay_client=None,
     ) -> None:
         self.sock_path = Path(sock_path) if sock_path else control_socket_path()
+        self._overlay_client = overlay_client
         self.session_factory = session_factory
         self.enable_human_input = enable_human_input
         self.allow_no_evdev = bool(allow_no_evdev)
@@ -90,6 +93,19 @@ class Daemon:
         self._human_input_ok = False
         self._human_input_reason = "not started"
         self._pending_abort_reason: str | None = None
+
+    def is_running(self, timeout: float = 0.4) -> bool:
+        """True if a daemon answers on THIS daemon's configured control socket."""
+        try:
+            request_daemon("status", timeout=timeout, sock_path=self.sock_path)
+            return True
+        except ControlUnavailable:
+            return False
+
+    def _overlay_client_or_default(self) -> OverlayClient:
+        if self._overlay_client is not None:
+            return self._overlay_client
+        return OverlayClient(overlay_socket_path(), timeout=0.4)
 
     # --- status / state callbacks ---
     def _update_status(self, **fields) -> None:
@@ -146,6 +162,37 @@ class Daemon:
         waittime = float(timeout) if timeout is not None else 30.0
         deadline = time.monotonic() + max(0.0, waittime)
         try:
+            # Prefer the overlay modal when the overlay is alive; otherwise keep
+            # the control-socket `confirm approve|deny` fallback.
+            overlay = self._overlay_client_or_default()
+            used_overlay = False
+            if hasattr(overlay, "request_confirm"):
+                try:
+                    if overlay.ping(timeout=0.12):
+                        used_overlay = True
+                        cid = f"c_{int(time.time() * 1000)}_{os.getpid()}"
+                        with self._lock:
+                            if self._pending_confirm is pending:
+                                pending.overlay_modal_active = True
+                        try:
+                            decision = overlay.request_confirm(
+                                cid,
+                                question,
+                                reason,
+                                action if isinstance(action, dict) else {},
+                                timeout=max(0.0, deadline - time.monotonic()),
+                                cancel_event=cancel_event,
+                            )
+                        finally:
+                            pending.overlay_modal_active = False
+                        pending.approved = decision == "approve"
+                        return bool(pending.approved)
+                except Exception:
+                    if used_overlay:
+                        # Overlay was selected but the modal connection failed;
+                        # fail closed for safety instead of silently approving.
+                        pending.approved = False
+                        return False
             while not pending.event.is_set():
                 if cancel_event is not None and cancel_event.is_set():
                     pending.approved = False
@@ -260,13 +307,25 @@ class Daemon:
         try:
             while not self._stop_event.is_set():
                 mon.poll_once(timeout=0.2)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            self._human_input_ok = False
+            self._human_input_reason = f"evdev monitor stopped: {type(exc).__name__}"
+            self._update_status(human_input="unavailable")
+            print(
+                f"# qviendo: monitor de input humano terminó por error ({type(exc).__name__}); "
+                "sesiones bloqueadas salvo --allow-no-evdev.",
+                file=sys.stderr,
+            )
         finally:
             try:
                 mon.close()
             except Exception:
                 pass
+            if not self._stop_event.is_set() and self._human_input_ok:
+                # Loop exited unexpectedly without exception: still fail closed.
+                self._human_input_ok = False
+                self._human_input_reason = "evdev monitor stopped"
+                self._update_status(human_input="unavailable")
 
     def _on_human_activity(self, activity) -> None:
         with self._lock:
@@ -432,6 +491,23 @@ class Daemon:
             snap = self._status_snapshot()
             return {"ok": True, "daemon": "running", "stopped": stopped, **snap}
         if cmd == "confirm":
+            with self._lock:
+                pending_now = self._pending_confirm
+                modal_active = bool(
+                    pending_now is not None
+                    and not pending_now.event.is_set()
+                    and pending_now.overlay_modal_active
+                )
+            if modal_active:
+                snap = self._status_snapshot()
+                return {
+                    "ok": False,
+                    "daemon": "running",
+                    "error": "overlay modal active: responder en el modal del overlay",
+                    "error_code": "overlay_modal_active",
+                    "resolved": False,
+                    **snap,
+                }
             raw = req.get("decision", req.get("approve"))
             if isinstance(raw, str):
                 approve = raw.strip().lower() in ("approve", "approved", "yes", "y", "true", "1", "allow")
@@ -481,7 +557,7 @@ class Daemon:
         else:
             self.sock_path.parent.mkdir(parents=True, exist_ok=True)
         if self.sock_path.exists():
-            if is_running():
+            if self.is_running():
                 raise ControlUnavailable(f"daemon already listening at {self.sock_path}")
             try:
                 self.sock_path.unlink()

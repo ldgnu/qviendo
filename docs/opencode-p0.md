@@ -89,6 +89,11 @@ Conclusión: la cadena de fallback se ejercitó realmente y terminó en `subq-sa
 
 ## (f) Persistencia y tmpfs (decisión de privacidad)
 
+> **Nota histórica (v1a/v1b)**: las secciones de tmpfs y `--tmpfs` de este
+> documento describen el spike P0 y se conservan como evidencia histórica. El
+> estado actual de privacidad (data dir privado + import de credenciales +
+> cleanup WAL/VACUUM por turno) está en `docs/opencode-privacy.md`.
+
 ### Modo default actual (data dir home)
 
 - Con el server dedicado en data dir normal (`~/.local/share/opencode`):

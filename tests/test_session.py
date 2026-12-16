@@ -134,7 +134,7 @@ def make_capture(frames):
 class TestSession(unittest.TestCase):
     def _make(self, td, instruction, brain, executor, *, frames=None, limits=None,
               confirm_cb=None, window=None, on_state=None, clock=None,
-              pass_context_extra=None, capture_fn=None):
+              pass_context_extra=None, capture_fn=None, overlay_client=None):
         log = SessionLog(Path(td) / "sessions.jsonl")
         sess = SessionController(
             instruction,
@@ -143,6 +143,7 @@ class TestSession(unittest.TestCase):
             capture_fn=capture_fn or make_capture(frames or [frame()]),
             window_context_fn=lambda: window or {"app_id": "app", "window_title": "Ventana", "window_id": "w1"},
             confirm_cb=confirm_cb,
+            overlay_client=overlay_client,
             logger=log,
             limits=limits or SessionLimits(no_progress_s=1000, max_duration_s=1000),
             on_state=on_state,
@@ -645,6 +646,95 @@ class TestSession(unittest.TestCase):
             final = sess.run()
             self.assertEqual(final, "DONE")
             self.assertEqual(sess.reason, "limit_duration")
+
+    def test_execution_errors_accumulate_across_turns(self):
+        with tempfile.TemporaryDirectory() as td:
+            class FailingExecutor(FakeExecutor):
+                def execute_action(self, action, abort_event=None):
+                    self.actions.append(dict(action))
+                    return {"ok": False, "error": "boom"}
+
+            counter = {"n": 0}
+
+            def capture_fn(seq):
+                counter["n"] += 1
+                return frame(f"F{counter['n']}")
+
+            brain = FakeBrain(
+                [
+                    env({"type": "click", "x": 11, "y": 11}),
+                    env({"type": "click", "x": 12, "y": 12}),
+                    env({"type": "click", "x": 13, "y": 13}),
+                    env({"type": "click", "x": 14, "y": 14}),
+                ]
+            )
+            executor = FailingExecutor()
+            limits = SessionLimits(
+                max_consecutive_errors=3, max_actions=100, max_model_calls=60,
+                no_progress_s=1000, max_duration_s=1000,
+            )
+            sess, _ = self._make(td, "x", brain, executor, capture_fn=capture_fn, limits=limits)
+            final = sess.run()
+            self.assertEqual(final, "PAUSED")
+            self.assertEqual(sess.reason, "consecutive_errors")
+            self.assertEqual(sess.consecutive_errors, 3)
+            self.assertEqual(len(executor.actions), 3)
+
+    def test_annotate_is_sent_to_overlay_not_executor(self):
+        with tempfile.TemporaryDirectory() as td:
+            class FakeOverlay:
+                def __init__(self):
+                    self.annotations = []
+                    self.states = []
+                    self.shown = 0
+                    self.hidden = []
+                    self.cleared = 0
+
+                def annotate(self, action, **kwargs):
+                    self.annotations.append((action, kwargs))
+                    return True
+
+                def state(self, **kwargs):
+                    self.states.append(kwargs)
+                    return True
+
+                def show(self, timeout=None):
+                    self.shown += 1
+                    return None
+
+                def clear(self, timeout=None):
+                    self.cleared += 1
+                    return True
+
+                def hide(self, seq, timeout=None):
+                    self.hidden.append(seq)
+
+            overlay = FakeOverlay()
+            brain = FakeBrain(
+                [
+                    env({"type": "annotate", "shape": "circle", "x": 12, "y": 34, "r": 20, "label": "aca", "ttl_ms": 900}),
+                    DONE_ENV,
+                ]
+            )
+            executor = FakeExecutor()
+            sess, log = self._make(
+                td, "señalá", brain, executor,
+                frames=[frame("A", width=640, height=360), frame("B", width=640, height=360)],
+                overlay_client=overlay,
+            )
+            final = sess.run()
+            self.assertEqual(final, "DONE")
+            self.assertEqual(executor.actions, [])
+            self.assertEqual(len(overlay.annotations), 1)
+            ann, kwargs = overlay.annotations[0]
+            self.assertEqual(ann["shape"], "circle")
+            self.assertEqual(kwargs.get("frame_width"), 640)
+            self.assertEqual(kwargs.get("frame_height"), 360)
+            self.assertGreaterEqual(overlay.shown, 1)
+            self.assertIn("annotate_overlay_sent", Path(log.path).read_text())
+            self.assertIn(9999, overlay.hidden)
+            self.assertGreaterEqual(overlay.cleared, 2)
+            self.assertTrue(any(st.get("state") == "IDLE" for st in overlay.states))
 
     def test_brain_protocol_error_pauses_immediately(self):
         with tempfile.TemporaryDirectory() as td:

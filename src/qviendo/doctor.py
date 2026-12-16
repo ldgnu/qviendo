@@ -183,14 +183,15 @@ def _cul_check() -> dict:
     summary = {k: readiness.get(k) for k in keys if k in readiness}
     blockers = list(readiness.get("blockers") or [])
     # v1 uses coordinate clicks: AT-SPI tree absence is a warning, not a blocker.
-    required_ok = all(
-        readiness.get(k) is True
-        for k in (
-            "can_register_mcp_tools",
-            "can_send_development_input",
-            "can_query_windows",
-        )
+    required_capabilities = (
+        "can_register_mcp_tools",
+        "can_send_development_input",
+        "can_query_windows",
     )
+    missing_capabilities = [
+        k for k in required_capabilities if readiness.get(k) is not True
+    ]
+    required_ok = not missing_capabilities
     warnings = list(readiness.get("warnings") or [])
     atspi_ok = readiness.get("can_build_accessibility_tree") is True
     if not atspi_ok:
@@ -230,6 +231,7 @@ def _cul_check() -> dict:
         "blockers": blockers,
         "atspi_blockers": atspi_blockers,
         "other_blockers": other_blockers,
+        "missing_capabilities": missing_capabilities,
         "atspi_available": atspi_ok,
         "warnings": warnings,
     }
@@ -241,10 +243,17 @@ def _cul_check() -> dict:
             + "; ".join(other_blockers)
             + ". Revisar `computer-use-linux doctor` y `computer-use-linux setup`."
         )
+        if missing_capabilities:
+            instruction += (
+                " Capacidades requeridas faltantes: "
+                + ", ".join(missing_capabilities)
+                + "."
+            )
         return _check("computer_use_linux", "blocked", detail, instruction)
     instruction = readiness.get("recommended_next_step") or (
-        "Ejecutar `computer-use-linux setup`/setup_accessibility en la sesión gráfica "
-        "para habilitar AT-SPI y revisar `computer-use-linux doctor`."
+        "Habilitar capacidades requeridas de computer-use-linux: "
+        + ", ".join(missing_capabilities)
+        + ". Revisar `computer-use-linux doctor` y `computer-use-linux setup`."
     )
     return _check("computer_use_linux", "blocked", detail, instruction)
 

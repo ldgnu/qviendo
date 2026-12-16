@@ -206,6 +206,55 @@ class SessionController:
         self._started_at: float | None = None
         self._finished_at: float | None = None
         self._current_frame: CapturedFrame | None = None
+        self._say = ""
+
+    # --- overlay bridge (best effort, never blocks the session) ---
+    def _push_overlay_state(self, **extra) -> None:
+        client = self.overlay_client
+        if client is None:
+            return
+        payload = {
+            "state": self.state.value,
+            "reason": self.reason,
+            "say": self._say,
+            "active_model": getattr(self.brain, "active_model", None),
+            "instruction": str(self.instruction or "")[:160],
+            "actions": self.actions_executed,
+            "model_calls": self.model_calls,
+        }
+        payload.update(extra)
+        try:
+            client.state(**payload, timeout=0.05)
+        except TypeError:
+            # Compat with test doubles / older clients that don't accept timeout.
+            try:
+                client.state(**payload)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def _push_overlay_state_async(self, **extra) -> None:
+        if self.overlay_client is None:
+            return
+        threading.Thread(
+            target=lambda: self._push_overlay_state(**extra),
+            name=f"qviendo-overlay-state-{self.session_id}",
+            daemon=True,
+        ).start()
+
+    def _show_overlay_start(self) -> None:
+        client = self.overlay_client
+        if client is None:
+            return
+        try:
+            client.clear(timeout=0.2)
+        except Exception:
+            pass
+        try:
+            client.show(timeout=0.3)
+        except Exception:
+            pass
 
     # --- status / state ---
     def _set_state(self, state: SessionState, *, reason: str | None = None) -> None:
@@ -226,6 +275,7 @@ class SessionController:
             self.logger.write({"event": "state", **info})
         except Exception:
             pass
+        self._push_overlay_state()
         if self.on_state:
             try:
                 self.on_state(state.value, info)
@@ -279,6 +329,7 @@ class SessionController:
                 self.state = SessionState.ABORTED
                 if not self.reason:
                     self.reason = reason
+        self._push_overlay_state_async()
         if self.on_state:
             try:
                 self.on_state(
@@ -348,6 +399,7 @@ class SessionController:
             if self.abort_event.is_set():
                 self._finish(SessionState.ABORTED, self.reason or "aborted")
                 return self.state.value
+            self._show_overlay_start()
             self._set_state(SessionState.STARTING)
             self._set_state(SessionState.OBSERVING)
             final_state, final_reason = self._loop()
@@ -534,9 +586,11 @@ class SessionController:
             actions = env_valid.get("actions") or []
             if len(actions) > self.limits.max_actions_per_turn:
                 return SessionState.PAUSED, "actions_per_turn_exceeded"
-            self.consecutive_errors = 0
-            self.last_error = None
+            # Note: consecutive_errors is NOT reset here; execution errors from
+            # previous turns must keep accumulating until a successful action.
+            self._say = str(env_valid.get("say") or "")
             self._log_turn(env_valid, frame)
+            self._push_overlay_state()
             # Wait: if brain returned any actions, clear pause request already handled
             final = self._process_actions(actions, frame)
             if final is not None:
@@ -764,9 +818,30 @@ class SessionController:
                 return SessionState.DONE, "limit_actions"
             context = self._context_for(prev_type)
             if atype == "annotate":
-                # Overlay annotations are v1b/v3; policy allows, do not inject input.
+                sent = False
+                if self.overlay_client is not None:
+                    try:
+                        sent = bool(
+                            self.overlay_client.annotate(
+                                action,
+                                frame_width=frame.width,
+                                frame_height=frame.height,
+                                timeout=0.2,
+                            )
+                        )
+                    except TypeError:
+                        try:
+                            sent = bool(self.overlay_client.annotate(action))
+                        except Exception:
+                            sent = False
+                    except Exception:
+                        sent = False
                 prev_type = atype
-                self._action_result(action, ok=True, status="annotate_overlay_only")
+                self._action_result(
+                    action,
+                    ok=True,
+                    status="annotate_overlay_sent" if sent else "annotate_overlay_only",
+                )
                 continue
             if atype == "ask_confirm":
                 if self.actions_executed >= self.limits.max_actions:
@@ -933,8 +1008,11 @@ class SessionController:
             )
             if ok:
                 self._last_progress_at = self.clock()
+                self.consecutive_errors = 0
+                self.last_error = None
             else:
                 self.consecutive_errors += 1
+                self.last_error = "executor: action_failed" 
         except Exception as exc:  # noqa: BLE001
             if self.abort_event.is_set():
                 return SessionState.ABORTED, self.reason or "stopped"
@@ -965,6 +1043,18 @@ class SessionController:
     def _hide_overlay_end(self) -> None:
         if self.overlay_client is None:
             return
+        try:
+            self.overlay_client.clear(timeout=0.2)
+        except Exception:
+            pass
+        try:
+            self.overlay_client.state(
+                state="IDLE", reason=None, say="", instruction="",
+                active_model=getattr(self.brain, "active_model", None),
+                timeout=0.2,
+            )
+        except Exception:
+            pass
         try:
             self.overlay_client.hide(9999, timeout=0.5)
         except Exception:

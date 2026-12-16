@@ -269,7 +269,14 @@ class OpenCodeBrain:
     def _wait_backoff(self, delay: float, request: BrainRequest) -> None:
         if delay <= 0:
             return
-        if self._combined_cancel_event(request).wait(delay):
+        remaining = float(delay)
+        while remaining > 0:
+            if self._is_cancelled(request):
+                raise BrainCancelled("cancelled during fallback backoff")
+            chunk = min(0.05, remaining)
+            self._sleep(chunk)
+            remaining -= chunk
+        if self._is_cancelled(request):
             raise BrainCancelled("cancelled during fallback backoff")
 
     def _complete_sync(self, request: BrainRequest) -> dict:

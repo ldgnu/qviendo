@@ -117,27 +117,8 @@ class JsonHttpClient:
     ) -> tuple[int, object]:
         if cancel_event is not None and cancel_event.is_set():
             raise RequestCancelled("request cancelled")
-        state = _RequestState()
-        with self._lock:
-            self._active.add(state)
-
-        stop_watch = threading.Event()
-        watcher: threading.Thread | None = None
-        if cancel_event is not None:
-            def _watch() -> None:
-                # Poll is_set so any event-like object works (Event or combined).
-                while not stop_watch.is_set():
-                    try:
-                        if cancel_event.is_set():
-                            state.cancel()
-                            return
-                    except Exception:
-                        return
-                    stop_watch.wait(0.01)
-
-            watcher = threading.Thread(target=_watch, name="qviendo-http-cancel", daemon=True)
-            watcher.start()
-
+        # Serialize the body BEFORE registering watcher/state so a failing
+        # json.dumps (non-serializable body) cannot leak an active request state.
         data = None
         headers = dict(self._headers)
         if headers_extra:
@@ -155,12 +136,32 @@ class JsonHttpClient:
         else:
             conn = http.client.HTTPConnection(self.host, self.port, timeout=eff_timeout)
 
-        def _was_cancelled() -> bool:
-            return state.cancelled.is_set() or (
-                cancel_event is not None and cancel_event.is_set()
-            )
-
+        state = _RequestState()
+        stop_watch = threading.Event()
+        watcher: threading.Thread | None = None
         try:
+            with self._lock:
+                self._active.add(state)
+            if cancel_event is not None:
+                def _watch() -> None:
+                    # Poll is_set so any event-like object works (Event or combined).
+                    while not stop_watch.is_set():
+                        try:
+                            if cancel_event.is_set():
+                                state.cancel()
+                                return
+                        except Exception:
+                            return
+                        stop_watch.wait(0.01)
+
+                watcher = threading.Thread(target=_watch, name="qviendo-http-cancel", daemon=True)
+                watcher.start()
+
+            def _was_cancelled() -> bool:
+                return state.cancelled.is_set() or (
+                    cancel_event is not None and cancel_event.is_set()
+                )
+
             if not state.set_conn(conn):
                 raise RequestCancelled("request cancelled")
             if _was_cancelled():

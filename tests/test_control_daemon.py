@@ -373,6 +373,267 @@ class TestControlDaemon(unittest.TestCase):
             daemon._pending_abort_reason = "signal"
             self.assertEqual(daemon._pending_abort_reason, "signal")
 
+    def test_confirm_cb_prefers_overlay_modal(self):
+        class FakeOverlay:
+            def __init__(self, decision="approve"):
+                self.decision = decision
+                self.ping_calls = 0
+                self.requests = []
+
+            def ping(self, timeout=None):
+                self.ping_calls += 1
+                return True
+
+            def request_confirm(self, cid, question, reason, proposed, timeout=30.0, cancel_event=None):
+                self.requests.append(
+                    {"id": cid, "question": question, "reason": reason, "proposed": proposed, "timeout": timeout}
+                )
+                return self.decision
+
+        with tempfile.TemporaryDirectory() as td:
+            fake = FakeOverlay("approve")
+            daemon = Daemon(
+                sock_path=Path(td) / "control.sock",
+                enable_human_input=False,
+                allow_no_evdev=True,
+                overlay_client=fake,
+            )
+            approved = daemon._confirm_cb(
+                {"type": "click", "x": 3, "y": 4},
+                question="¿Enviar?",
+                reason="sensitive",
+                timeout=2.0,
+            )
+            self.assertTrue(approved)
+            self.assertEqual(fake.ping_calls, 1)
+            self.assertEqual(len(fake.requests), 1)
+            self.assertEqual(fake.requests[0]["question"], "¿Enviar?")
+            self.assertEqual(fake.requests[0]["proposed"]["type"], "click")
+            self.assertIsNone(daemon._status_snapshot()["pending_confirm"])
+
+            fake2 = FakeOverlay("deny")
+            daemon._overlay_client = fake2
+            self.assertFalse(
+                daemon._confirm_cb({"type": "click"}, question="?", reason="r", timeout=2.0)
+            )
+
+    def test_confirm_cb_falls_back_to_control_when_no_overlay(self):
+        class DeadOverlay:
+            def ping(self, timeout=None):
+                return False
+
+            def request_confirm(self, *a, **k):
+                raise AssertionError("must not be called when ping failed")
+
+        with tempfile.TemporaryDirectory() as td:
+            daemon = Daemon(
+                sock_path=Path(td) / "control.sock",
+                enable_human_input=False,
+                allow_no_evdev=True,
+                overlay_client=DeadOverlay(),
+            )
+            result = {}
+
+            def call():
+                result["approved"] = daemon._confirm_cb(
+                    {"type": "click"}, question="?", reason="fallback", timeout=2.0
+                )
+
+            t = threading.Thread(target=call)
+            t.start()
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                if daemon._status_snapshot().get("pending_confirm"):
+                    break
+                time.sleep(0.01)
+            self.assertTrue(daemon.resolve_confirm(True))
+            t.join(1.0)
+            self.assertTrue(result.get("approved"))
+
+    def test_confirm_cb_overlay_wait_respects_cancel_slices(self):
+        class CancelOverlay:
+            def ping(self, timeout=None):
+                return True
+
+            def request_confirm(self, cid, question, reason, proposed, timeout=30.0, cancel_event=None):
+                # emulate <=50ms slicing until cancel
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return "deny"
+                    time.sleep(0.02)
+                return "timeout"
+
+        with tempfile.TemporaryDirectory() as td:
+            daemon = Daemon(
+                sock_path=Path(td) / "control.sock",
+                enable_human_input=False,
+                allow_no_evdev=True,
+                overlay_client=CancelOverlay(),
+            )
+            cancel = threading.Event()
+            result = {}
+
+            def call():
+                result["approved"] = daemon._confirm_cb(
+                    {"type": "click"}, question="?", reason="r", timeout=10.0, cancel_event=cancel
+                )
+
+            t = threading.Thread(target=call)
+            t.start()
+            time.sleep(0.08)
+            t0 = time.monotonic()
+            cancel.set()
+            t.join(0.4)
+            self.assertLess(time.monotonic() - t0, 0.3)
+            self.assertFalse(result.get("approved"))
+
+    def test_confirm_cb_fail_closed_when_overlay_modal_errors(self):
+        class BrokenOverlay:
+            def ping(self, timeout=None):
+                return True
+
+            def request_confirm(self, *a, **k):
+                raise RuntimeError("modal socket broke")
+
+        with tempfile.TemporaryDirectory() as td:
+            daemon = Daemon(
+                sock_path=Path(td) / "control.sock",
+                enable_human_input=False,
+                allow_no_evdev=True,
+                overlay_client=BrokenOverlay(),
+            )
+            t0 = time.monotonic()
+            approved = daemon._confirm_cb(
+                {"type": "click"}, question="?", reason="r", timeout=5.0
+            )
+            self.assertLess(time.monotonic() - t0, 0.5)
+            self.assertFalse(approved)
+            self.assertIsNone(daemon._status_snapshot()["pending_confirm"])
+
+    def test_control_confirm_rejected_while_overlay_modal_active(self):
+        release = threading.Event()
+
+        class BlockingOverlay:
+            def __init__(self):
+                self.calls = []
+
+            def ping(self, timeout=None):
+                return True
+
+            def request_confirm(self, cid, question, reason, proposed, timeout=30.0, cancel_event=None):
+                self.calls.append(cid)
+                release.wait(2.0)
+                return "approve"
+
+        with tempfile.TemporaryDirectory() as td:
+            overlay = BlockingOverlay()
+            daemon = Daemon(
+                sock_path=Path(td) / "control.sock",
+                enable_human_input=False,
+                allow_no_evdev=True,
+                overlay_client=overlay,
+            )
+            result = {}
+
+            def call():
+                result["approved"] = daemon._confirm_cb(
+                    {"type": "click"}, question="?", reason="r", timeout=5.0
+                )
+
+            t = threading.Thread(target=call)
+            t.start()
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                snap = daemon._status_snapshot()
+                if snap.get("pending_confirm"):
+                    break
+                time.sleep(0.01)
+            self.assertIsNotNone(daemon._status_snapshot().get("pending_confirm"))
+            rep = daemon.handle_request({"cmd": "confirm", "decision": "approve"})
+            self.assertFalse(rep["ok"])
+            self.assertFalse(rep["resolved"])
+            self.assertEqual(rep.get("error_code"), "overlay_modal_active")
+            # pending was NOT resolved by the control command
+            self.assertNotIn("approved", result)
+            release.set()
+            t.join(1.0)
+            self.assertTrue(result.get("approved"))
+
+    def test_daemon_is_running_uses_own_sock_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            sock = Path(td) / "control.sock"
+            daemon = Daemon(
+                sock_path=sock,
+                enable_human_input=False,
+                allow_no_evdev=True,
+            )
+            self.assertFalse(daemon.is_running(timeout=0.1))
+            other = Daemon(
+                sock_path=Path(td) / "other.sock",
+                enable_human_input=False,
+                allow_no_evdev=True,
+            )
+            self.assertFalse(other.is_running(timeout=0.1))
+            thread = threading.Thread(target=daemon.serve_forever, daemon=True)
+            thread.start()
+            try:
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    if daemon.is_running(timeout=0.2):
+                        break
+                    time.sleep(0.02)
+                self.assertTrue(daemon.is_running(timeout=0.2))
+                # Other socket must stay False even while daemon runs on custom sock.
+                self.assertFalse(other.is_running(timeout=0.1))
+            finally:
+                daemon._stop_event.set()
+                thread.join(timeout=1.5)
+
+    def test_human_loop_marks_unavailable_when_monitor_dies(self):
+        with tempfile.TemporaryDirectory() as td:
+            daemon = Daemon(
+                sock_path=Path(td) / "control.sock",
+                enable_human_input=True,
+                allow_no_evdev=False,
+            )
+
+            class DyingMonitor:
+                def __init__(self):
+                    self.closed = 0
+
+                def poll_once(self, timeout=0.2):
+                    raise RuntimeError("device unplugged")
+
+                def close(self):
+                    self.closed += 1
+
+            mon = DyingMonitor()
+            daemon._human_monitor = mon
+            daemon._human_input_ok = True
+            daemon._human_input_reason = None
+            daemon._update_status(human_input="active")
+            t = threading.Thread(target=daemon._human_loop)
+            t.start()
+            t.join(1.0)
+            self.assertFalse(t.is_alive())
+            self.assertFalse(daemon._human_input_ok)
+            self.assertEqual(daemon.status.human_input, "unavailable")
+            self.assertIn("evdev monitor stopped", daemon._human_input_reason)
+            self.assertEqual(mon.closed, 1)
+            reply = daemon.handle_request({"cmd": "do", "instruction": "x"})
+            self.assertFalse(reply["ok"])
+            self.assertEqual(reply.get("error_code"), "human_input_unavailable")
+
+    def test_http_client_serialization_failure_does_not_leak_state(self):
+        from qviendo.http_util import JsonHttpClient
+
+        client = JsonHttpClient("http://127.0.0.1:1", timeout=0.1)
+        with self.assertRaises(TypeError):
+            client.request("POST", "/x", body={"bad": object()})
+        self.assertEqual(client._active, set())
+
+
 
 if __name__ == "__main__":
     unittest.main()

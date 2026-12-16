@@ -156,6 +156,35 @@ class TestOpenCodePrivacy(unittest.TestCase):
             self.assertTrue(res.get("backup_removed"))
             self.assertEqual(list(backup_dir.glob("*.db")), [])
 
+    def test_filter_opencode_env_strips_secrets_and_dedicated_env_never_forwards(self):
+        raw = {
+            "PATH": os.environ.get("PATH", "/usr/bin"),
+            "HOME": "/home/test",
+            "WAYLAND_DISPLAY": "wayland-1",
+            "FREELLMAPI_API_KEY": "FREELLMAPI_SECRET_SHOULD_NOT_LEAK",
+            "GROQ_API_KEY": "GROQ_SECRET_SHOULD_NOT_LEAK",
+            "OPENCODE_PASSWORD": "user-provided-secret",
+            "OPENAI_API_KEY": "sk-should-not-leak",
+            "QVIENDO_CONTROL_SOCK": "/tmp/whatever.sock",
+        }
+        filtered = srv.filter_opencode_env(raw)
+        for secret_key in ("FREELLMAPI_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY", "OPENCODE_PASSWORD", "QVIENDO_CONTROL_SOCK"):
+            self.assertNotIn(secret_key, filtered)
+        self.assertEqual(filtered["WAYLAND_DISPLAY"], "wayland-1")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "private-data"
+            env, _info = srv.build_dedicated_env(
+                "ephemeral-password",
+                Path(__file__).resolve().parents[1],
+                base_env=raw,
+                data_home=root,
+            )
+            dumped = json.dumps(env)
+            self.assertNotIn("FREELLMAPI_SECRET_SHOULD_NOT_LEAK", dumped)
+            self.assertNotIn("GROQ_SECRET_SHOULD_NOT_LEAK", dumped)
+            self.assertNotIn("sk-should-not-leak", dumped)
+            self.assertEqual(env["OPENCODE_PASSWORD"], "ephemeral-password")
+
     def test_cleanup_missing_db_is_noop(self):
         with tempfile.TemporaryDirectory() as td:
             res = srv.cleanup_private_database(Path(td) / "opencode")

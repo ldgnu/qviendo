@@ -153,6 +153,26 @@ class TestDoctor(unittest.TestCase):
         self.assertFalse(res["detail"]["loopback"])
         self.assertTrue(res["instruction"])
 
+    def test_cul_missing_required_capability_reports_capability_not_atspi(self):
+        out = json.dumps({
+            "readiness": {
+                "can_register_mcp_tools": True,
+                "can_build_accessibility_tree": False,
+                "can_send_development_input": True,
+                "can_query_windows": False,
+                "can_capture_screenshots": False,
+                "blockers": [],
+            }
+        })
+        proc = mock.Mock(stdout=out.encode(), returncode=0)
+        with mock.patch.object(doctor, "find_cul_binary", return_value="/bin/cul"):
+            with mock.patch.object(doctor.subprocess, "run", return_value=proc):
+                res = doctor._cul_check()
+        self.assertEqual(res["status"], "blocked")
+        self.assertEqual(res["detail"]["missing_capabilities"], ["can_query_windows"])
+        self.assertIn("can_query_windows", res["instruction"])
+        self.assertNotIn("AT-SPI", res["instruction"])
+
 
 if __name__ == "__main__":
     unittest.main()

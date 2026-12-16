@@ -1,17 +1,27 @@
-"""GTK4 + gtk4-layer-shell overlay skeleton (v0).
+"""GTK4 + gtk4-layer-shell interactive overlay (v1b).
 
-The overlay is split into two surfaces:
-  * HUD: informational (state + chip), click-through (empty Wayland input region).
-  * Interactive panel: Stop button + text entry; only this surface receives input.
+Surfaces (all layer-shell OVERLAY layer, namespaced qviendo-*):
+  * HUD (top-right, passthrough): session state, model ``say``, active model,
+    brief instruction/transcript and voice-listening stub.
+  * Interactive panel (bottom-left, on-demand keyboard): text entry that sends
+    ``do`` to the daemon control socket, Stop button (``stop``), status and
+    voice stub indicator.
+  * Confirmation modal (centered, blocking): question, reason, readable
+    proposed action, Approve/Deny buttons and 30 s countdown (timeout = deny).
+    The overlay only displays/returns the human decision; the controller never
+    executes anything while it is waiting.
+  * Annotation surface (fullscreen, transparent + passthrough): draws
+    ``annotate`` actions (circle/arrow/text) with TTL; never moves the real
+    pointer and is hidden by the capture handshake.
 
-Handshake with capture.py over ``$XDG_RUNTIME_DIR/qviendo/overlay.sock``:
-  client -> ``hide <seq>``  server -> ``ACK <seq>`` (after window is unmapped/synced)
-  client -> ``show``        server -> ``OK``
+Socket protocol (``$XDG_RUNTIME_DIR/qviendo/overlay.sock``), legacy plain-text
+commands kept for compatibility plus one-line JSON commands; see
+``docs/overlay-protocol.md``.
 
-Gtk4LayerShell is imported lazily. If the typelib is missing, ``--check`` reports
-what is missing and normal mode fails with an explicit instruction. ``--dev`` runs
-a clearly-labelled plain GTK4 window fallback for development ONLY (it is NOT
-layer-shell and does not claim to be click-through).
+Gtk4LayerShell is imported lazily. If the typelib is missing, ``--check``
+reports what is missing and normal mode fails with an explicit instruction.
+``--dev`` runs a clearly-labelled plain GTK4 window fallback for development
+ONLY (it is NOT layer-shell and does not claim to be click-through).
 """
 from __future__ import annotations
 
@@ -19,8 +29,11 @@ import ctypes
 import json
 import logging
 import os
+import select
 import socket
 import threading
+import time
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -80,8 +93,69 @@ def check_overlay() -> dict:
     return result
 
 
+# --- annotations (pure Python, unit-testable) --------------------------------
+
+class AnnotationStore:
+    """In-memory annotations with TTL (seconds, monotonic clock)."""
+
+    def __init__(self, clock: Callable[[], float] | None = None, max_items: int = 20) -> None:
+        self.clock = clock or time.monotonic
+        self.max_items = max(1, int(max_items))
+        self._items: list[dict] = []
+        self._lock = threading.Lock()
+
+    def add(self, annotation: dict, *, frame_width: float | None = None,
+            frame_height: float | None = None, now: float | None = None) -> dict:
+        now = self.clock() if now is None else now
+        ttl_ms = int(annotation.get("ttl_ms", 1500) or 1500)
+        ttl_ms = max(100, min(30000, ttl_ms))
+        item = {
+            "id": uuid.uuid4().hex[:12],
+            "shape": annotation.get("shape") or "circle",
+            "x": float(annotation.get("x", 0) or 0),
+            "y": float(annotation.get("y", 0) or 0),
+            "r": float(annotation.get("r", 24) or 24),
+            "to": list(annotation.get("to") or []),
+            "label": str(annotation.get("label") or "")[:80],
+            "ttl_ms": ttl_ms,
+            "frame_w": float(frame_width) if frame_width else None,
+            "frame_h": float(frame_height) if frame_height else None,
+            "expires_at": now + ttl_ms / 1000.0,
+        }
+        with self._lock:
+            while len(self._items) >= self.max_items:
+                self._items.pop(0)
+            self._items.append(item)
+        return item
+
+    def active(self, now: float | None = None) -> list[dict]:
+        now = self.clock() if now is None else now
+        with self._lock:
+            self._items = [it for it in self._items if it["expires_at"] > now]
+            return [dict(it) for it in self._items]
+
+    def prune(self, now: float | None = None) -> int:
+        now = self.clock() if now is None else now
+        with self._lock:
+            before = len(self._items)
+            self._items = [it for it in self._items if it["expires_at"] > now]
+            return before - len(self._items)
+
+    def clear(self) -> int:
+        with self._lock:
+            n = len(self._items)
+            self._items = []
+            return n
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._items)
+
+
+# --- socket client -----------------------------------------------------------
+
 class OverlayClient:
-    """Client side of the capture <-> overlay handshake (no GTK dependency)."""
+    """Client side of the capture/daemon <-> overlay protocol (no GTK)."""
 
     def __init__(self, socket_path: Path | str | None = None, timeout: float = 1.5) -> None:
         self.socket_path = Path(socket_path) if socket_path else overlay_socket_path()
@@ -107,6 +181,20 @@ class OverlayClient:
             raise OverlayHandshakeError("empty reply from overlay")
         return reply
 
+    def _json_command(self, payload: dict, timeout: float | None = None) -> dict:
+        line = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        reply = self._command(line, timeout=timeout)
+        if reply.startswith("{"):
+            try:
+                obj = json.loads(reply)
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError as exc:
+                raise OverlayHandshakeError(f"invalid overlay JSON reply: {exc}") from exc
+        if reply.startswith("OK"):
+            return {"reply": "ok"}
+        raise OverlayHandshakeError(f"unexpected overlay reply {reply!r}")
+
     def ping(self, timeout: float | None = None) -> bool:
         try:
             return self._command("ping", timeout=timeout) == "PONG"
@@ -123,9 +211,131 @@ class OverlayClient:
         if reply not in ("OK", "SHOWN"):
             raise OverlayHandshakeError(f"unexpected show reply {reply!r}")
 
+    def notify(self, kind: str, timeout: float | None = None) -> bool:
+        try:
+            self._json_command({"cmd": "notify", "kind": kind}, timeout=timeout or 0.3)
+            return True
+        except OverlayHandshakeError:
+            return False
+
+    def state(self, timeout: float | None = None, **fields) -> bool:
+        try:
+            self._json_command({"cmd": "state", **fields}, timeout=timeout or 0.3)
+            return True
+        except OverlayHandshakeError:
+            return False
+
+    def annotate(self, annotation: dict, *, frame_width: float | None = None,
+                 frame_height: float | None = None, timeout: float | None = None) -> bool:
+        try:
+            self._json_command(
+                {
+                    "cmd": "annotate",
+                    "annotation": annotation,
+                    "frame_width": frame_width,
+                    "frame_height": frame_height,
+                },
+                timeout=timeout or 0.3,
+            )
+            return True
+        except OverlayHandshakeError:
+            return False
+
+    def clear(self, timeout: float | None = None) -> bool:
+        try:
+            self._json_command({"cmd": "clear"}, timeout=timeout or 0.3)
+            return True
+        except OverlayHandshakeError:
+            return False
+
+    def request_confirm(
+        self,
+        confirm_id: str,
+        question: str | None,
+        reason: str,
+        proposed: dict | None,
+        *,
+        timeout: float = 30.0,
+        cancel_event=None,
+    ) -> str:
+        """Send a modal confirmation and wait in <=50 ms slices.
+
+        Returns ``approve``, ``deny`` or ``timeout``. Raises
+        ``OverlayHandshakeError`` only if the overlay could not be reached or
+        the modal connection broke before a decision.
+        """
+        payload = {
+            "cmd": "confirm",
+            "id": str(confirm_id),
+            "question": str(question or "¿Confirmás esta acción?"),
+            "reason": str(reason or ""),
+            "proposed": proposed if isinstance(proposed, dict) else {},
+            "timeout_s": float(timeout),
+        }
+        raw = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        except OSError as exc:
+            raise OverlayHandshakeError(f"overlay socket error: {exc}") from exc
+        try:
+            s.settimeout(0.5)
+            s.connect(str(self.socket_path))
+            s.sendall(raw)
+            data = b""
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    return "deny"
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return "timeout"
+                s.settimeout(min(0.05, remaining))
+                try:
+                    chunk = s.recv(4096)
+                except (socket.timeout, TimeoutError):
+                    continue
+                except OSError as exc:
+                    raise OverlayHandshakeError(f"overlay confirm socket error: {exc}") from exc
+                if not chunk:
+                    break
+                data += chunk
+                if b"\n" in data:
+                    break
+            line = data.split(b"\n", 1)[0].decode("utf-8", "replace").strip()
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
+        if not line:
+            raise OverlayHandshakeError("empty confirm reply from overlay")
+        decision = None
+        if line.startswith("{"):
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    decision = obj.get("decision")
+            except json.JSONDecodeError:
+                decision = None
+        elif line.startswith("confirm_result"):
+            parts = line.split()
+            if len(parts) >= 3:
+                decision = parts[2]
+        if decision in ("approve", "deny", "timeout"):
+            return str(decision)
+        raise OverlayHandshakeError(f"unexpected confirm reply {line!r}")
+
+
+# --- socket server -----------------------------------------------------------
 
 class OverlayCommandServer(threading.Thread):
-    """Small AF_UNIX line server used by the GTK overlay (pure Python, testable)."""
+    """Small AF_UNIX line server used by the GTK overlay (pure Python, testable).
+
+    Legacy plain commands: ping, status, hide <seq>, show.
+    JSON-line commands: confirm, notify, state, annotate, clear.
+    Each client connection is handled in a short-lived worker thread so a
+    blocking modal confirmation never stalls hide/show/clear/stop.
+    """
 
     def __init__(
         self,
@@ -133,17 +343,36 @@ class OverlayCommandServer(threading.Thread):
         on_hide: Callable[[int], bool],
         on_show: Callable[[], bool],
         on_status: Callable[[], dict] | None = None,
+        *,
+        on_confirm: Callable[..., str] | None = None,
+        on_notify: Callable[[str], bool] | None = None,
+        on_state: Callable[[dict], bool] | None = None,
+        on_annotate: Callable[[dict], bool] | None = None,
+        on_clear: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(name="qviendo-overlay-socket", daemon=True)
         self.socket_path = Path(socket_path)
         self.on_hide = on_hide
         self.on_show = on_show
         self.on_status = on_status
+        self.on_confirm = on_confirm
+        self.on_notify = on_notify
+        self.on_state = on_state
+        self.on_annotate = on_annotate
+        self.on_clear = on_clear
         self._stop = threading.Event()
         self._sock: socket.socket | None = None
+        self._workers: list[threading.Thread] = []
 
     def prepare(self) -> None:
-        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
+        parent = self.socket_path.parent
+        created = not parent.exists()
+        parent.mkdir(parents=True, exist_ok=True)
+        if created:
+            try:
+                parent.chmod(0o700)
+            except OSError:
+                pass
         if self.socket_path.exists():
             # Remove only a stale socket (an alive overlay answers ping).
             probe = OverlayClient(self.socket_path, timeout=0.3)
@@ -159,7 +388,7 @@ class OverlayCommandServer(threading.Thread):
             os.chmod(self.socket_path, 0o600)
         except OSError:
             pass
-        sock.listen(8)
+        sock.listen(16)
         sock.settimeout(0.25)
         self._sock = sock
 
@@ -188,23 +417,258 @@ class OverlayCommandServer(threading.Thread):
                 continue
             except OSError:
                 break
-            with conn:
+            t = threading.Thread(
+                target=self._serve_conn,
+                args=(conn,),
+                name="qviendo-overlay-conn",
+                daemon=True,
+            )
+            self._workers.append(t)
+            t.start()
+        for t in self._workers:
+            t.join(timeout=0.2)
+
+    def _serve_conn(self, conn: socket.socket) -> None:
+        with conn:
+            try:
+                conn.settimeout(3.0)
+                data = b""
+                while b"\n" not in data and len(data) < 65536:
+                    part = conn.recv(4096)
+                    if not part:
+                        break
+                    data += part
+                line = data.split(b"\n", 1)[0].decode("utf-8", "replace").strip()
+                reply = self._dispatch(line, conn)
                 try:
-                    conn.settimeout(3.0)
-                    data = b""
-                    while b"\n" not in data and len(data) < 4096:
-                        part = conn.recv(1024)
-                        if not part:
-                            break
-                        data += part
-                    line = data.split(b"\n", 1)[0].decode("utf-8", "replace").strip()
-                    reply = self._handle(line)
                     conn.sendall((reply + "\n").encode())
-                except Exception as exc:  # never kill the UI loop for a bad client
+                except OSError:
+                    pass
+            except Exception as exc:  # never kill the UI loop for a bad client
+                try:
+                    conn.sendall((json.dumps({"reply": "error", "error": str(exc)}, ensure_ascii=False) + "\n").encode())
+                except OSError:
+                    pass
+
+    def _dispatch(self, line: str, conn: socket.socket) -> str:
+        if line.startswith("{"):
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                return json.dumps({"reply": "error", "error": "invalid json"})
+            if not isinstance(obj, dict):
+                return json.dumps({"reply": "error", "error": "json object required"})
+            return self._handle_json(obj, conn)
+        return self._handle(line)
+
+    @staticmethod
+    def _clean_str(value, max_len: int) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            try:
+                value = str(value)
+            except Exception:
+                value = ""
+        return value[:max_len]
+
+    @staticmethod
+    def _clean_number(value, *, min_value=None, max_value=None):
+        if isinstance(value, bool):
+            return None
+        if not isinstance(value, (int, float)):
+            return None
+        try:
+            import math
+
+            v = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(v):
+            return None
+        if min_value is not None and v < min_value:
+            return None
+        if max_value is not None and v > max_value:
+            return None
+        return v
+
+    def _sanitize_annotation(self, ann: dict) -> dict:
+        if not isinstance(ann, dict):
+            raise ValueError("annotation object required")
+        shape = ann.get("shape")
+        if shape not in ("circle", "arrow", "text"):
+            raise ValueError("invalid shape")
+        x = self._clean_number(ann.get("x"))
+        y = self._clean_number(ann.get("y"))
+        if x is None or y is None:
+            raise ValueError("x and y must be finite numbers")
+        out: dict = {"type": "annotate", "shape": shape, "x": x, "y": y}
+        if "r" in ann:
+            r = self._clean_number(ann.get("r"), min_value=1, max_value=1000)
+            if r is None:
+                raise ValueError("r must be a number in 1..1000")
+            out["r"] = r
+        if shape == "arrow" or "to" in ann:
+            to = ann.get("to")
+            if not isinstance(to, (list, tuple)) or len(to) != 2:
+                raise ValueError("to must be a [x, y] pair")
+            tx = self._clean_number(to[0])
+            ty = self._clean_number(to[1])
+            if tx is None or ty is None:
+                raise ValueError("to coordinates must be finite numbers")
+            out["to"] = [tx, ty]
+        if "label" in ann:
+            if not isinstance(ann.get("label"), str):
+                raise ValueError("label must be a string")
+            out["label"] = ann["label"][:80]
+        if "ttl_ms" in ann:
+            ttl = ann.get("ttl_ms")
+            if isinstance(ttl, bool) or not isinstance(ttl, int) or not (100 <= ttl <= 30000):
+                raise ValueError("ttl_ms must be an integer 100..30000")
+            out["ttl_ms"] = ttl
+        return out
+
+    def _sanitize_state(self, obj: dict) -> dict:
+        out: dict = {}
+        if "state" in obj:
+            out["state"] = self._clean_str(obj.get("state"), 64)
+        if "reason" in obj:
+            out["reason"] = self._clean_str(obj.get("reason"), 500)
+        if "say" in obj:
+            out["say"] = self._clean_str(obj.get("say"), 2000)
+        if "heard_text" in obj:
+            out["heard_text"] = self._clean_str(obj.get("heard_text"), 2000)
+        if "active_model" in obj:
+            out["active_model"] = self._clean_str(obj.get("active_model"), 200)
+        if "instruction" in obj:
+            out["instruction"] = self._clean_str(obj.get("instruction"), 500)
+        for key in ("actions", "model_calls"):
+            if key in obj:
+                v = obj.get(key)
+                if isinstance(v, bool) or not isinstance(v, int):
+                    raise ValueError(f"{key} must be an integer")
+                out[key] = max(0, min(int(v), 1_000_000))
+        return out
+
+    def _handle_json(self, obj: dict, conn: socket.socket) -> str:
+        cmd = obj.get("cmd")
+        if cmd == "confirm":
+            if self.on_confirm is None:
+                return json.dumps({"reply": "error", "error": "confirm unsupported"})
+            cid = self._clean_str(obj.get("id"), 128)
+            question = self._clean_str(obj.get("question"), 500)
+            reason = self._clean_str(obj.get("reason"), 500)
+            proposed = obj.get("proposed") or {}
+            if not isinstance(proposed, dict):
+                return json.dumps({"reply": "error", "error": "proposed must be an object"})
+            try:
+                timeout_s = float(obj.get("timeout_s", 30.0))
+            except (TypeError, ValueError):
+                timeout_s = 30.0
+            if timeout_s != timeout_s or timeout_s < 0:
+                timeout_s = 30.0
+            timeout_s = min(timeout_s, 300.0)
+            cancel_event = threading.Event()
+            done_event = threading.Event()
+
+            def watch_client() -> None:
+                # Client disconnect (e.g. stop/cancel) closes the modal.
+                while not done_event.is_set() and not cancel_event.is_set():
                     try:
-                        conn.sendall(f"ERR {exc}\n".encode())
+                        ready, _, _ = select.select([conn], [], [], 0.05)
+                    except (OSError, ValueError):
+                        cancel_event.set()
+                        return
+                    if not ready:
+                        continue
+                    try:
+                        chunk = conn.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+                    except BlockingIOError:
+                        continue
                     except OSError:
-                        pass
+                        cancel_event.set()
+                        return
+                    if not chunk:
+                        cancel_event.set()
+                        return
+
+            watcher = threading.Thread(target=watch_client, name="qviendo-confirm-watch", daemon=True)
+            watcher.start()
+            try:
+                decision = self.on_confirm(
+                    cid,
+                    question,
+                    reason,
+                    proposed,
+                    timeout_s,
+                    cancel_event=cancel_event,
+                )
+            except Exception as exc:  # noqa: BLE001
+                decision = "deny"
+                logger.warning("confirm handler failed: %s", exc)
+            finally:
+                done_event.set()
+                watcher.join(timeout=0.1)
+            if decision not in ("approve", "deny", "timeout"):
+                decision = "deny"
+            return json.dumps(
+                {"reply": "confirm_result", "id": cid, "decision": decision},
+                ensure_ascii=False,
+            )
+        if cmd == "notify":
+            kind = self._clean_str(obj.get("kind") or obj.get("type") or "", 64)
+            if self.on_notify is None:
+                return json.dumps({"reply": "error", "error": "notify unsupported"})
+            ok = bool(self.on_notify(kind))
+            return json.dumps({"reply": "ok" if ok else "error"})
+        if cmd == "state":
+            if self.on_state is None:
+                return json.dumps({"reply": "error", "error": "state unsupported"})
+            try:
+                clean = self._sanitize_state(obj)
+            except ValueError as exc:
+                return json.dumps({"reply": "error", "error": str(exc)})
+            ok = bool(self.on_state(clean))
+            return json.dumps({"reply": "ok" if ok else "error"})
+        if cmd == "annotate":
+            if self.on_annotate is None:
+                return json.dumps({"reply": "error", "error": "annotate unsupported"})
+            ann = obj.get("annotation")
+            if not isinstance(ann, dict):
+                return json.dumps({"reply": "error", "error": "annotation object required"})
+            try:
+                clean_ann = self._sanitize_annotation(ann)
+            except ValueError as exc:
+                return json.dumps({"reply": "error", "error": f"invalid annotation: {exc}"})
+            fw = self._clean_number(obj.get("frame_width"), min_value=1, max_value=100000)
+            fh = self._clean_number(obj.get("frame_height"), min_value=1, max_value=100000)
+            payload = {
+                "annotation": clean_ann,
+                "frame_width": fw,
+                "frame_height": fh,
+            }
+            ok = bool(self.on_annotate(payload))
+            return json.dumps({"reply": "ok" if ok else "error"})
+        if cmd == "clear":
+            if self.on_clear is None:
+                return json.dumps({"reply": "error", "error": "clear unsupported"})
+            ok = bool(self.on_clear())
+            return json.dumps({"reply": "ok" if ok else "error"})
+        if cmd == "ping":
+            return "PONG"
+        if cmd == "hide":
+            try:
+                seq = int(obj.get("seq", 0))
+            except (TypeError, ValueError):
+                return json.dumps({"reply": "error", "error": "invalid seq"})
+            ok = bool(self.on_hide(seq))
+            return f"ACK {seq}" if ok else f"ERR hide_timeout {seq}"
+        if cmd == "show":
+            ok = bool(self.on_show())
+            return "OK" if ok else "ERR show_timeout"
+        if cmd == "status" and self.on_status is not None:
+            return json.dumps(self.on_status(), ensure_ascii=False)
+        return json.dumps({"reply": "error", "error": f"unknown command {cmd!r}"})
 
     def _handle(self, line: str) -> str:
         parts = line.split()
@@ -233,65 +697,68 @@ class OverlayCommandServer(threading.Thread):
             except Exception as exc:
                 return f"ERR show_failed {exc}"
             return "OK" if ok else "ERR show_timeout"
+        if cmd == "notify":
+            if self.on_notify is not None:
+                kind = " ".join(parts[1:])[:64]
+                ok = bool(self.on_notify(kind))
+                return "OK" if ok else "ERR notify_failed"
+        if cmd == "clear":
+            if self.on_clear is not None:
+                ok = bool(self.on_clear())
+                return "OK" if ok else "ERR clear_failed"
         return f"ERR unknown command {cmd}"
 
 
 # --- GTK4 / layer-shell implementation (all imports lazy) -------------------
 
-def _gpointer(obj) -> int | None:
-    """Extract the native pointer from a PyGObject wrapper via its PyCapsule."""
-    try:
-        cap = obj.__gpointer__
-        pyapi = ctypes.pythonapi
-        get_name = pyapi.PyCapsule_GetName
-        get_name.argtypes = [ctypes.py_object]
-        get_name.restype = ctypes.c_char_p
-        get_ptr = pyapi.PyCapsule_GetPointer
-        get_ptr.argtypes = [ctypes.py_object, ctypes.c_char_p]
-        get_ptr.restype = ctypes.c_void_p
-        name = get_name(cap)
-        return int(get_ptr(cap, name) or 0)
-    except Exception:
-        return None
+def _set_input_region_empty(window) -> bool:
+    """Set an empty input region (pointer click-through) via GDK/cairo GI.
 
-
-def _set_empty_input_region(window) -> bool:
-    """Best-effort Wayland empty input region (pointer click-through for the HUD).
-
-    gtk4-layer-shell has no Python API for input regions, so use the
-    GdkWaylandSurface -> wl_surface pointer and libwayland-client directly.
-    Returns False if anything is unavailable (never fakes success).
+    GTK4 exposes ``Gdk.Surface.set_input_region(cairo.Region)``; an empty
+    cairo.Region means no pointer events reach the surface.
     """
+    try:
+        import cairo  # type: ignore
+
+        surface = window.get_surface()
+        if surface is None:
+            return False
+        surface.set_input_region(cairo.Region())
+        return True
+    except Exception:
+        return False
+
+
+def _set_input_region_normal(window) -> bool:
+    """Restore the default (full-window) input region."""
     try:
         surface = window.get_surface()
         if surface is None:
             return False
-        surf_ptr = _gpointer(surface)
-        if not surf_ptr:
-            return False
-        gtk = ctypes.CDLL("libgtk-4.so.1")
-        get_wl = gtk.gdk_wayland_surface_get_wl_surface
-        get_wl.argtypes = [ctypes.c_void_p]
-        get_wl.restype = ctypes.c_void_p
-        wl_surface = get_wl(ctypes.c_void_p(surf_ptr))
-        if not wl_surface:
-            return False
-        wl = ctypes.CDLL("libwayland-client.so.0")
-        wl_region_create = wl.wl_region_create
-        wl_region_create.argtypes = [ctypes.c_void_p]
-        wl_region_create.restype = ctypes.c_void_p
-        wl_surface_set_input_region = wl.wl_surface_set_input_region
-        wl_surface_set_input_region.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        wl_region_destroy = wl.wl_region_destroy
-        wl_region_destroy.argtypes = [ctypes.c_void_p]
-        region = wl_region_create(wl_surface)
-        if not region:
-            return False
-        wl_surface_set_input_region(ctypes.c_void_p(wl_surface), ctypes.c_void_p(region))
-        wl_region_destroy(ctypes.c_void_p(region))
+        surface.set_input_region(None)
         return True
     except Exception:
         return False
+
+
+def apply_input_regions(targets) -> list:
+    """Apply input regions for targets [(window, empty, key, flags), ...].
+
+    Returns the list of targets still pending (surface not yet mapped or call
+    failed) so the caller can retry via GLib timeout. Pure logic over the
+    window objects (easily unit-tested with fakes, no GTK needed).
+    """
+    pending = []
+    for window, empty, key, flags in targets:
+        if window is None or window.get_surface() is None:
+            flags[key] = False
+            pending.append((window, empty, key, flags))
+            continue
+        ok = _set_input_region_empty(window) if empty else _set_input_region_normal(window)
+        flags[key] = bool(ok)
+        if not ok:
+            pending.append((window, empty, key, flags))
+    return pending
 
 
 def _require_gtk(with_layer_shell: bool):
@@ -300,7 +767,7 @@ def _require_gtk(with_layer_shell: bool):
 
         gi.require_version("Gtk", "4.0")
         gi.require_version("Gdk", "4.0")
-        from gi.repository import Gdk, GLib, Gtk  # type: ignore
+        from gi.repository import Gdk, Gio, GLib, Gtk  # type: ignore
     except Exception as exc:
         raise OverlayUnavailable(f"GTK4 no disponible: {exc}") from exc
     layer = None
@@ -312,12 +779,55 @@ def _require_gtk(with_layer_shell: bool):
             raise OverlayUnavailable(
                 f"Gtk4LayerShell no importable: {exc}. {LAYER_SHELL_INSTRUCTION}"
             ) from exc
-    return Gtk, Gdk, GLib, layer
+    return Gtk, Gdk, GLib, Gio, layer
+
+
+def _format_proposed(action: dict) -> str:
+    """Human-readable summary of a proposed action for the confirm modal."""
+    if not isinstance(action, dict):
+        return str(action)[:500]
+    atype = action.get("type") or "?"
+    if atype in ("click", "double_click", "right_click"):
+        return f"{atype} en ({action.get('x')}, {action.get('y')}) botón {action.get('button', 'left')}"
+    if atype == "drag":
+        return f"drag de {action.get('from')} a {action.get('to')}"
+    if atype == "scroll":
+        return f"scroll {action.get('direction')} x{action.get('amount')} en ({action.get('x')}, {action.get('y')})"
+    if atype == "type_text":
+        text = str(action.get("text") or "")
+        return f"type_text: {text[:200]!r}"
+    if atype == "press_key":
+        return f"press_key: {action.get('keys')}" + (
+            f" (target: {action.get('target')})" if action.get("target") else ""
+        )
+    if atype == "wait":
+        return f"wait {action.get('ms')} ms"
+    try:
+        return json.dumps(action, ensure_ascii=False)[:500]
+    except Exception:
+        return str(action)[:500]
+
+
+def _preload_layer_shell() -> None:
+    """Load libgtk4-layer-shell BEFORE libwayland-client (link-order requirement).
+
+    gtk4-layer-shell refuses to initialize layer surfaces if libwayland-client
+    was loaded first (common through PyGObject). Loading it with RTLD_GLOBAL
+    before importing Gtk/Gdk is the Python equivalent of LD_PRELOAD.
+    """
+    for name in ("libgtk4-layer-shell.so.0", "libgtk4-layer-shell.so"):
+        try:
+            ctypes.CDLL(name, mode=ctypes.RTLD_GLOBAL)
+            return
+        except OSError:
+            continue
 
 
 def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int:
     """Run the overlay GTK main loop. ``dev=True`` is the non-layer-shell fallback."""
-    Gtk, Gdk, GLib, layer = _require_gtk(with_layer_shell=not dev)
+    if not dev:
+        _preload_layer_shell()
+    Gtk, Gdk, GLib, Gio, layer = _require_gtk(with_layer_shell=not dev)
     sock_path = Path(socket_path) if socket_path else overlay_socket_path()
     if not dev:
         ensure_runtime_dir()
@@ -326,27 +836,72 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
         def __init__(self, app) -> None:
             self.app = app
             self.status_text = "IDLE"
-            self.mode = "text"  # canonical: text | voice
-            self._click_through_warned = False
+            self.state = "IDLE"
+            self.say_text = ""
+            self.model_text = ""
+            self.instruction_text = ""
+            self.notice_text = ""
+            self.mode = "text"
             self.hidden = False
+            self._click_through_warned = False
+            self._input_regions = {
+                "hud_empty": False,
+                "annotations_empty": False,
+                "panel_normal": False,
+                "modal_normal": False,
+            }
+            self._input_retry_scheduled = False
+            self._main_thread = threading.current_thread()
             self._events: dict[int, threading.Event] = {}
+            self.annotations = AnnotationStore()
+            self._partial: dict = {}
+            self._confirm_lock = threading.Lock()
+            self._active_confirm: dict | None = None
+            self._mode_display = {"text": "texto", "voice": "voz"}
+            self._listening = False
+            self._last_poll_error = None
+            self._last_status_hash = None
 
+            # --- HUD ---
             self.hud = Gtk.Window(application=app)
             self.panel = Gtk.Window(application=app)
+            self.modal = Gtk.Window(application=app)
+            self.annotation_window = Gtk.Window(application=app)
             self.hud.set_title("qviendo HUD" + (" — DEV FALLBACK (NO layer-shell)" if dev else ""))
             self.panel.set_title("qviendo panel" + (" — DEV FALLBACK (NO layer-shell)" if dev else ""))
+            self.modal.set_title("qviendo confirmación" + (" — DEV FALLBACK" if dev else ""))
+            for _w in (self.hud, self.panel, self.modal, self.annotation_window):
+                try:
+                    _w.connect("map", self._on_window_map)
+                except Exception:
+                    pass
 
-            self.hud_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            self.hud_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
             self.hud_box.set_margin_top(8)
             self.hud_box.set_margin_bottom(8)
             self.hud_box.set_margin_start(12)
             self.hud_box.set_margin_end(12)
             self.state_label = Gtk.Label(label="qviendo · IDLE")
-            self.chip_label = Gtk.Label(label="modo: texto")
-            self._mode_display = {"text": "texto", "voice": "voz"}
+            self.state_label.add_css_class("title-4")
+            self.say_label = Gtk.Label(label="")
+            self.say_label.set_wrap(True)
+            self.say_label.set_max_width_chars(48)
+            self.say_label.set_xalign(0.0)
+            self.model_label = Gtk.Label(label="modelo: —")
+            self.model_label.add_css_class("dim-label")
+            self.instruction_label = Gtk.Label(label="")
+            self.instruction_label.set_wrap(True)
+            self.instruction_label.set_max_width_chars(48)
+            self.instruction_label.set_xalign(0.0)
+            self.chip_label = Gtk.Label(label="modo: texto · voz: stub v2")
             self.chip_label.add_css_class("dim-label")
-            self.hud_box.append(self.state_label)
-            self.hud_box.append(self.chip_label)
+            self.notice_label = Gtk.Label(label="")
+            self.notice_label.add_css_class("warning")
+            for w in (
+                self.state_label, self.say_label, self.model_label,
+                self.instruction_label, self.chip_label, self.notice_label,
+            ):
+                self.hud_box.append(w)
             holder_hud = self.hud_box
             if dev:
                 banner = Gtk.Label(label="DEV FALLBACK — NO layer-shell")
@@ -357,18 +912,23 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
                 holder_hud = wrap
             self.hud.set_child(holder_hud)
             self.hud_box.set_can_target(False)
-            for w in (self.state_label, self.chip_label):
+            for w in (
+                self.state_label, self.say_label, self.model_label,
+                self.instruction_label, self.chip_label, self.notice_label,
+            ):
                 w.set_can_target(False)
 
+            # --- interactive panel ---
+            panel_outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            panel_outer.set_margin_top(8)
+            panel_outer.set_margin_bottom(8)
+            panel_outer.set_margin_start(10)
+            panel_outer.set_margin_end(10)
             panel_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            panel_box.set_margin_top(8)
-            panel_box.set_margin_bottom(8)
-            panel_box.set_margin_start(10)
-            panel_box.set_margin_end(10)
             self.entry = Gtk.Entry()
-            self.entry.set_placeholder_text("Escribí una instrucción…")
+            self.entry.set_placeholder_text("Escribí una instrucción… (Enter envía)")
             self.entry.set_hexpand(True)
-            self.entry.set_width_chars(24)
+            self.entry.set_width_chars(28)
             self.entry.connect("activate", self._on_entry)
             self.mode_button = Gtk.Button(label="Modo: texto")
             self.mode_button.connect("clicked", self._on_mode)
@@ -378,17 +938,111 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
             panel_box.append(self.entry)
             panel_box.append(self.mode_button)
             panel_box.append(self.stop_button)
-            holder_panel = panel_box
+            panel_status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.panel_state_label = Gtk.Label(label="estado: IDLE")
+            self.voice_label = Gtk.Label(label="🎙 voz: stub v2 (no escucha)")
+            self.voice_label.add_css_class("dim-label")
+            self.panel_msg_label = Gtk.Label(label="")
+            self.panel_msg_label.add_css_class("dim-label")
+            self.panel_msg_label.set_hexpand(True)
+            self.panel_msg_label.set_xalign(1.0)
+            panel_status_row.append(self.panel_state_label)
+            panel_status_row.append(self.voice_label)
+            panel_status_row.append(self.panel_msg_label)
+            panel_outer.append(panel_box)
+            panel_outer.append(panel_status_row)
+            holder_panel = panel_outer
             if dev:
                 banner2 = Gtk.Label(label="DEV FALLBACK — NO layer-shell (solo desarrollo)")
                 banner2.add_css_class("warning")
                 wrap2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 wrap2.append(banner2)
-                wrap2.append(panel_box)
+                wrap2.append(panel_outer)
                 holder_panel = wrap2
             self.panel.set_child(holder_panel)
-            self.panel.set_default_size(520, 76)
-            self.hud.set_default_size(320, 60)
+            self.panel.set_default_size(560, 86)
+            self.hud.set_default_size(360, 96)
+            # Escape must NOT trigger stop/double-Esc here: leave it unbound.
+            esc = Gtk.EventControllerKey()
+            esc.connect("key-pressed", self._on_panel_key)
+
+            # --- confirmation modal ---
+            modal_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            modal_box.set_margin_top(18)
+            modal_box.set_margin_bottom(18)
+            modal_box.set_margin_start(20)
+            modal_box.set_margin_end(20)
+            modal_title = Gtk.Label(label="Confirmación requerida")
+            modal_title.add_css_class("title-2")
+            self.modal_question = Gtk.Label(label="")
+            self.modal_question.set_wrap(True)
+            self.modal_question.set_max_width_chars(56)
+            self.modal_question.set_xalign(0.0)
+            self.modal_reason = Gtk.Label(label="")
+            self.modal_reason.set_wrap(True)
+            self.modal_reason.set_max_width_chars(56)
+            self.modal_reason.set_xalign(0.0)
+            self.modal_reason.add_css_class("dim-label")
+            self.modal_proposed = Gtk.Label(label="")
+            self.modal_proposed.set_wrap(True)
+            self.modal_proposed.set_max_width_chars(56)
+            self.modal_proposed.set_xalign(0.0)
+            self.modal_proposed.set_selectable(True)
+            self.modal_countdown = Gtk.Label(label="30 s")
+            self.modal_countdown.add_css_class("warning")
+            modal_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            modal_buttons.set_halign(Gtk.Align.END)
+            self.deny_button = Gtk.Button(label="Denegar")
+            self.deny_button.add_css_class("destructive-action")
+            self.deny_button.connect("clicked", lambda _b: self._resolve_confirm("deny"))
+            self.approve_button = Gtk.Button(label="Aprobar")
+            self.approve_button.add_css_class("suggested-action")
+            self.approve_button.connect("clicked", lambda _b: self._resolve_confirm("approve"))
+            modal_buttons.append(self.deny_button)
+            modal_buttons.append(self.approve_button)
+            modal_box.append(modal_title)
+            modal_box.append(self.modal_question)
+            modal_box.append(self.modal_reason)
+            modal_box.append(self.modal_proposed)
+            modal_box.append(self.modal_countdown)
+            modal_box.append(modal_buttons)
+            holder_modal = modal_box
+            if dev:
+                b3 = Gtk.Label(label="DEV FALLBACK — NO layer-shell")
+                b3.add_css_class("warning")
+                w3 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                w3.append(b3)
+                w3.append(modal_box)
+                holder_modal = w3
+            self.modal.set_child(holder_modal)
+            self.modal.set_default_size(560, 280)
+            self.modal.set_visible(False)
+            modal_keys = Gtk.EventControllerKey()
+            modal_keys.connect("key-pressed", self._on_modal_key)
+            self.modal.add_controller(modal_keys)
+
+            # --- annotation canvas ---
+            self.canvas = Gtk.DrawingArea()
+            self.canvas.set_hexpand(True)
+            self.canvas.set_vexpand(True)
+            self.canvas.set_draw_func(self._draw_annotations)
+            self.canvas.set_can_target(False)
+            self.annotation_window.set_child(self.canvas)
+            self.annotation_window.add_css_class("qviendo-annotations")
+            self.annotation_window.set_visible(False)
+            try:
+                provider = Gtk.CssProvider()
+                provider.load_from_data(
+                    b".qviendo-annotations, .qviendo-annotations > * { background-color: transparent; }"
+                )
+                Gtk.StyleContext.add_provider_for_display(
+                    Gdk.Display.get_default(),
+                    provider,
+                    Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+                )
+            except Exception:
+                pass
+            self.panel.add_controller(esc)
 
             if not dev:
                 self._configure_layer_window(
@@ -405,15 +1059,36 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
                     margins={"bottom": 18, "left": 18},
                     keyboard_mode=layer.KeyboardMode.ON_DEMAND,
                 )
+                self._configure_layer_window(
+                    self.modal,
+                    namespace="qviendo-confirm",
+                    anchors={},
+                    margins={},
+                    keyboard_mode=layer.KeyboardMode.EXCLUSIVE,
+                )
+                self._configure_layer_window(
+                    self.annotation_window,
+                    namespace="qviendo-annotations",
+                    anchors={"top": True, "bottom": True, "left": True, "right": True},
+                    margins={},
+                    keyboard_mode=layer.KeyboardMode.NONE,
+                    exclusive_zone=-1,
+                )
+            else:
+                self.hud.set_default_size(360, 96)
 
             self.hud.set_visible(True)
             self.panel.set_visible(True)
             self.hud.present()
             self.panel.present()
             if not dev:
-                # HUD click-through (empty input region), retry after first frame.
-                GLib.timeout_add(20, self._hud_click_through)
-                GLib.timeout_add(150, self._hud_click_through)
+                # HUD + fullscreen annotation canvas click-through (empty input region).
+                self._schedule_input_regions()
+                GLib.timeout_add(150, self._schedule_input_regions)
+                GLib.timeout_add(400, self._schedule_input_regions)
+            # Annotate expiry ticker + daemon state polling (no aggressive polling).
+            GLib.timeout_add(66, self._annotation_tick)
+            GLib.timeout_add(350, self._poll_daemon_status)
 
         def _configure_layer_window(
             self,
@@ -422,12 +1097,13 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
             anchors: dict[str, bool],
             margins: dict[str, int],
             keyboard_mode,
+            exclusive_zone: int = 0,
         ) -> None:
             layer.init_for_window(window)
             layer.set_namespace(window, namespace)
             layer.set_layer(window, layer.Layer.OVERLAY)
             layer.set_keyboard_mode(window, keyboard_mode)
-            layer.set_exclusive_zone(window, 0)
+            layer.set_exclusive_zone(window, exclusive_zone)
             edge = layer.Edge
             mapping = {
                 "top": edge.TOP,
@@ -440,42 +1116,369 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
             for name, px in margins.items():
                 layer.set_margin(window, mapping[name], int(px))
 
-        def _hud_click_through(self) -> bool:
-            if self.hud.get_surface() is not None:
-                ok = _set_empty_input_region(self.hud)
-                if not ok and not self._click_through_warned:
+        def _on_window_map(self, *_args) -> None:
+            self._schedule_input_regions()
+
+        def _schedule_input_regions(self, delay: int = 0) -> None:
+            if self._input_retry_scheduled:
+                return
+            self._input_retry_scheduled = True
+            if delay and delay > 0:
+                GLib.timeout_add(int(delay), self._apply_click_through)
+            else:
+                GLib.idle_add(self._apply_click_through)
+
+        def _apply_click_through(self) -> bool:
+            if dev:
+                self._input_retry_scheduled = False
+                return False
+            self._input_retry_scheduled = False
+            flags = self._input_regions
+            targets = []
+            if self.hud.get_visible():
+                targets.append((self.hud, True, "hud_empty", flags))
+            if self.annotation_window.get_visible():
+                targets.append((self.annotation_window, True, "annotations_empty", flags))
+            if self.panel.get_visible():
+                targets.append((self.panel, False, "panel_normal", flags))
+            if self.modal.get_visible():
+                targets.append((self.modal, False, "modal_normal", flags))
+            pending = apply_input_regions(targets)
+            for window, empty, key, _f in pending:
+                if empty and not self._click_through_warned:
                     self._click_through_warned = True
                     logger.warning(
-                        "No se pudo aplicar input region vacía al HUD; el HUD podría "
-                        "capturar clicks (revisar Gtk4LayerShell/libwayland)."
+                        "No se pudo aplicar input region vacía a %s; reintentando.", key
                     )
+            if pending:
+                self._schedule_input_regions(50)
             return False
 
+        def _on_modal_key(self, _controller, keyval, _keycode, _state) -> bool:
+            if self._active_confirm is None:
+                return False
+            try:
+                if keyval in (Gdk.KEY_Escape, Gdk.KEY_n, Gdk.KEY_N):
+                    self._resolve_confirm("deny")
+                    return True
+                if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_y, Gdk.KEY_Y):
+                    self._resolve_confirm("approve")
+                    return True
+            except Exception:
+                pass
+            return False
+
+        def _on_panel_key(self, _controller, keyval, _keycode, _state) -> bool:
+            # Never consume Escape: global double-Esc lives in the evdev monitor.
+            try:
+                if keyval == Gdk.KEY_Escape:
+                    return False
+            except Exception:
+                pass
+            return False
+
+        # --- panel actions ---
         def _on_entry(self, entry) -> None:
             text = entry.get_text().strip()
-            if text:
-                self.chip_label.set_text(f"entrada: {text[:60]}")
-                entry.set_text("")
+            if not text:
+                return
+            entry.set_text("")
+            self.instruction_text = text[:160]
+            self.instruction_label.set_text(f"instrucción: {self.instruction_text}")
+            self.panel_msg_label.set_text("enviando…")
+
+            def call():
+                from .control import ControlUnavailable, request_daemon
+
+                try:
+                    reply = request_daemon("do", instruction=text, timeout=1.5)
+                    msg = "aceptado" if reply.get("ok") else f"error: {reply.get('error', 'rechazado')}"
+                except ControlUnavailable as exc:
+                    msg = f"daemon no activo: {str(exc)[:80]}"
+                GLib.idle_add(self._set_panel_msg, msg)
+
+            threading.Thread(target=call, name="qviendo-panel-do", daemon=True).start()
+
+        def _set_panel_msg(self, msg: str) -> bool:
+            self.panel_msg_label.set_text(msg)
+            self.chip_label.set_text(f"modo: {self._mode_display.get(self.mode, self.mode)} · voz: stub v2")
+            return False
 
         def _on_mode(self, _button) -> None:
             self.mode = "voice" if self.mode == "text" else "text"
             shown = self._mode_display.get(self.mode, self.mode)
             self.mode_button.set_label(f"Modo: {shown}")
-            self.chip_label.set_text(f"modo: {shown}")
+            self.chip_label.set_text(f"modo: {shown} · voz: stub v2")
+            self._update_voice_label()
+
+        def _update_voice_label(self) -> None:
+            state = "escuchando (stub v2)" if self._listening else "stub v2 (no escucha)"
+            self.voice_label.set_text(f"🎙 voz: {state}")
 
         def _on_stop(self, _button) -> None:
-            from .control import ControlUnavailable, request_daemon
+            self.panel_msg_label.set_text("STOP…")
 
-            try:
-                request_daemon("stop", timeout=0.5)
-                self.set_status("STOPPED")
-            except ControlUnavailable:
-                self.set_status("STOP (daemon no activo)")
-            self.chip_label.set_text("STOP pulsado")
+            def call():
+                from .control import ControlUnavailable, request_daemon
 
-        def set_status(self, text: str) -> None:
-            self.status_text = text
-            self.state_label.set_text(f"qviendo · {text}")
+                try:
+                    request_daemon("stop", timeout=0.5)
+                    msg = "STOP enviado"
+                except ControlUnavailable:
+                    msg = "STOP (daemon no activo)"
+                GLib.idle_add(self._set_panel_msg, msg)
+
+            threading.Thread(target=call, name="qviendo-panel-stop", daemon=True).start()
+
+        # --- state updates from daemon/session socket ---
+        def update_state(self, payload: dict) -> None:
+            def apply() -> bool:
+                if "state" in payload and payload.get("state"):
+                    self.state = str(payload["state"])
+                    self.status_text = self.state
+                    self.state_label.set_text(f"qviendo · {self.state}")
+                    self.panel_state_label.set_text(f"estado: {self.state}")
+                    self._listening = self.state == "LISTENING"
+                    self._update_voice_label()
+                if "say" in payload:
+                    self.say_text = str(payload.get("say") or "")
+                    self.say_label.set_text(self.say_text[:300])
+                if "active_model" in payload:
+                    self.model_text = str(payload.get("active_model") or "")
+                    self.model_label.set_text(f"modelo: {self.model_text or '—'}")
+                if "instruction" in payload:
+                    self.instruction_text = str(payload.get("instruction") or "")[:160]
+                    self.instruction_label.set_text(
+                        f"instrucción: {self.instruction_text}" if self.instruction_text else ""
+                    )
+                return False
+
+            GLib.idle_add(apply)
+            return True
+
+        def notify(self, kind: str) -> bool:
+            def apply() -> bool:
+                self.notice_text = str(kind)[:80]
+                self.notice_label.set_text(f"aviso: {self.notice_text}" if self.notice_text else "")
+                self.panel_msg_label.set_text(self.notice_text)
+                return False
+
+            GLib.idle_add(apply)
+            return True
+
+        def _poll_daemon_status(self) -> bool:
+            from .config import control_socket_path
+
+            if not self.hidden and control_socket_path().exists():
+                try:
+                    from .control import ControlUnavailable, request_daemon
+
+                    snap = request_daemon("status", timeout=0.15)
+                    if snap.get("ok"):
+                        fields = {
+                            "state": snap.get("state") or "IDLE",
+                            "active_model": snap.get("active_model"),
+                        }
+                        h = json.dumps(fields, sort_keys=True)
+                        if h != self._last_status_hash:
+                            self._last_status_hash = h
+                            self.update_state(fields)
+                except ControlUnavailable:
+                    pass
+                except Exception:
+                    pass
+            return True
+
+        # --- annotations ---
+        def add_annotation(self, payload: dict) -> bool:
+            ann = payload.get("annotation") if isinstance(payload, dict) else None
+            if not isinstance(ann, dict):
+                return False
+            fw = payload.get("frame_width")
+            fh = payload.get("frame_height")
+            self.annotations.add(ann, frame_width=fw, frame_height=fh)
+
+            def show() -> bool:
+                if not self.hidden:
+                    self.annotation_window.set_visible(True)
+                    self.annotation_window.present()
+                    self._input_regions["annotations_empty"] = False
+                    self._schedule_input_regions()
+                    self.canvas.queue_draw()
+                return False
+
+            GLib.idle_add(show)
+            return True
+
+        def clear_annotations(self) -> bool:
+            self.annotations.clear()
+
+            def hide() -> bool:
+                self.annotation_window.set_visible(False)
+                self.canvas.queue_draw()
+                return False
+
+            GLib.idle_add(hide)
+            return True
+
+        def _annotation_tick(self) -> bool:
+            changed = self.annotations.prune()
+            if changed or self.annotations.count() > 0:
+                if not self.hidden and self.annotations.count() > 0:
+                    if not self.annotation_window.get_visible():
+                        self.annotation_window.set_visible(True)
+                        self.annotation_window.present()
+                        self._input_regions["annotations_empty"] = False
+                        self._schedule_input_regions()
+                elif self.annotations.count() == 0 and self.annotation_window.get_visible():
+                    self.annotation_window.set_visible(False)
+                self.canvas.queue_draw()
+            elif self.annotations.count() == 0 and self.annotation_window.get_visible():
+                self.annotation_window.set_visible(False)
+            return True
+
+        def _draw_annotations(self, area, cr, width, height) -> None:
+            items = self.annotations.active()
+            if not items:
+                return
+            for it in items:
+                sx = 1.0
+                sy = 1.0
+                if it.get("frame_w"):
+                    sx = max(1.0, float(width)) / float(it["frame_w"])
+                if it.get("frame_h"):
+                    sy = max(1.0, float(height)) / float(it["frame_h"])
+                x = it["x"] * sx
+                y = it["y"] * sy
+                cr.save()
+                cr.set_source_rgba(1.0, 0.0, 1.0, 0.95)  # distinctive magenta
+                cr.set_line_width(5.0)
+                shape = it.get("shape")
+                if shape == "circle":
+                    r = max(4.0, it.get("r", 24) * sx)
+                    cr.arc(x, y, r, 0, 2 * 3.141592653589793)
+                    cr.stroke()
+                elif shape == "arrow":
+                    to = it.get("to") or [x + 80, y]
+                    tx = float(to[0]) * sx if len(to) >= 2 else x + 80
+                    ty = float(to[1]) * sy if len(to) >= 2 else y
+                    cr.move_to(x, y)
+                    cr.line_to(tx, ty)
+                    cr.stroke()
+                    cr.arc(tx, ty, 7.0, 0, 2 * 3.141592653589793)
+                    cr.fill()
+                elif shape == "text":
+                    cr.set_font_size(20.0)
+                    lab = it.get("label") or "texto"
+                    cr.move_to(x, y)
+                    cr.show_text(lab)
+                label = it.get("label") or ""
+                if label and shape != "text":
+                    cr.set_font_size(16.0)
+                    cr.move_to(x + 8, max(16, y - 8))
+                    cr.show_text(label)
+                cr.restore()
+
+        # --- confirmation modal (blocking from caller's point of view) ---
+        def request_confirm(
+            self,
+            confirm_id: str,
+            question: str,
+            reason: str,
+            proposed: dict,
+            timeout_s: float = 30.0,
+            cancel_event=None,
+        ) -> str:
+            with self._confirm_lock:
+                if self._active_confirm is not None:
+                    return "deny"
+                state: dict = {
+                    "id": confirm_id,
+                    "event": threading.Event(),
+                    "decision": None,
+                    "lock": threading.Lock(),
+                    "deadline": time.monotonic() + max(0.05, float(timeout_s)),
+                    "timeout_s": max(0.05, float(timeout_s)),
+                    "cancel_event": cancel_event,
+                }
+                self._active_confirm = state
+
+            def show() -> bool:
+                self.modal_question.set_text(question or "¿Confirmás esta acción?")
+                self.modal_reason.set_text(reason or "")
+                self.modal_proposed.set_text("Acción propuesta: " + _format_proposed(proposed))
+                remaining = max(0.0, state["deadline"] - time.monotonic())
+                self.modal_countdown.set_text(f"{int(remaining + 0.999)} s (timeout = denegar)")
+                if not self.hidden:
+                    self.modal.set_visible(True)
+                    self.modal.present()
+                    self._schedule_input_regions()
+                return False
+
+            GLib.idle_add(show)
+
+            def tick() -> bool:
+                with state["lock"]:
+                    if state["decision"] is not None:
+                        return False
+                now = time.monotonic()
+                if cancel_event is not None and cancel_event.is_set():
+                    self._finalize_confirm(state, "deny")
+                    return False
+                remaining = state["deadline"] - now
+                if remaining <= 0:
+                    self._finalize_confirm(state, "timeout")
+                    return False
+                try:
+                    self.modal_countdown.set_text(f"{int(remaining + 0.999)} s (timeout = denegar)")
+                except Exception:
+                    pass
+                return True
+
+            GLib.timeout_add(80, tick)
+
+            # Waiter in <=50 ms slices (respects cancel_event and timeout).
+            while not state["event"].is_set():
+                if cancel_event is not None and cancel_event.is_set():
+                    self._finalize_confirm(state, "deny")
+                    break
+                if time.monotonic() >= state["deadline"]:
+                    self._finalize_confirm(state, "timeout")
+                    break
+                state["event"].wait(0.05)
+            return str(state["decision"] or "deny")
+
+        def _hide_modal_for(self, state: dict) -> None:
+            if self._active_confirm is state:
+                self.modal.set_visible(False)
+                self._active_confirm = None
+
+        def _finalize_confirm(self, state: dict, decision: str) -> None:
+            with state["lock"]:
+                if state["decision"] is not None:
+                    return
+                state["decision"] = decision
+            if threading.current_thread() is self._main_thread:
+                # Hide synchronously before signalling the waiter.
+                self._hide_modal_for(state)
+                state["event"].set()
+            else:
+                def _finish() -> bool:
+                    self._hide_modal_for(state)
+                    state["event"].set()
+                    return False
+
+                GLib.idle_add(_finish)
+
+        def _resolve_confirm(self, decision: str) -> None:
+            state = self._active_confirm
+            if state is None:
+                return
+            self._finalize_confirm(state, decision)
+
+        # --- hide/show handshake ---
+        def _all_windows(self):
+            return (self.hud, self.panel, self.modal, self.annotation_window)
 
         def hide(self, seq: int) -> bool:
             ev = threading.Event()
@@ -490,8 +1493,8 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
             def do_hide() -> bool:
                 try:
                     self.hidden = True
-                    self.hud.set_visible(False)
-                    self.panel.set_visible(False)
+                    for w in self._all_windows():
+                        w.set_visible(False)
                     display = Gdk.Display.get_default()
                     if display is not None and hasattr(display, "sync"):
                         try:
@@ -525,6 +1528,13 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
                     self.panel.set_visible(True)
                     self.hud.present()
                     self.panel.present()
+                    if self._active_confirm is not None:
+                        self.modal.set_visible(True)
+                        self.modal.present()
+                    if self.annotations.count() > 0:
+                        self.annotation_window.set_visible(True)
+                        self.annotation_window.present()
+                    self._schedule_input_regions()
                     display = Gdk.Display.get_default()
                     if display is not None and hasattr(display, "sync"):
                         try:
@@ -543,12 +1553,20 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
         def status(self) -> dict:
             return {
                 "status": self.status_text,
+                "state": self.state,
                 "mode": self.mode,
                 "hidden": self.hidden,
                 "layer_shell": not dev,
+                "annotations": self.annotations.count(),
+                "confirm_active": self._active_confirm is not None,
+                "listening": self._listening,
+                "input_regions": dict(self._input_regions),
             }
 
-    app = Gtk.Application(application_id="ar.qviendo.overlay.v0")
+    app = Gtk.Application(
+        application_id="ar.qviendo.overlay.v1b",
+        flags=Gio.ApplicationFlags.NON_UNIQUE,
+    )
     holder: dict = {}
 
     def on_activate(_app) -> None:
@@ -559,6 +1577,11 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
             on_hide=ui.hide,
             on_show=ui.show,
             on_status=ui.status,
+            on_confirm=ui.request_confirm,
+            on_notify=ui.notify,
+            on_state=ui.update_state,
+            on_annotate=ui.add_annotation,
+            on_clear=ui.clear_annotations,
         )
         server.prepare()
         server.start()
@@ -587,6 +1610,7 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
 
 
 __all__ = [
+    "AnnotationStore",
     "LAYER_SHELL_INSTRUCTION",
     "OverlayClient",
     "OverlayCommandServer",
