@@ -24,7 +24,7 @@
 | D6 | **Contrato JSON estricto** de acciones + **policy engine fuera del modelo**; acciones sensibles requieren confirmación humana en modal; el modelo no puede aprobar su propia confirmación. | El modelo propone; el controlador valida y ejecuta. Prompt injection en pantalla no saltea la política. |
 | D7 | **Privacidad por diseño**: frames y audio viven solo en RAM (memfd/tmpfs anónimo, sin archivos); logs solo de metadatos de acciones; sin shell ni filesystem para el modelo. | Paridad con “no guarda video/audio”. Validar en P0 si opencode persiste adjuntos de sesión; si persiste, resolverlo antes de v1. |
 | D8 | **STT: 4+ opciones instaladas y benchmark head-to-head** (opencode-go audio, Groq whisper-large-v3, Qwen3-ASR-1.7B local, opencode voice gpt-live-1; `freellmapi` Gemini solo opcional). Se elige una por métrica, no por intuición. | El humano quiere elegir con datos reales en español rioplatense + jerga técnica. |
-| D9 | **Sin deploy ni secretos**. Cambios de sistema (`/etc/udev`, Sway config) con backup verificable y OK humano; scripts primero en dry-run. Repo local hasta que el humano decida remoto. | Reglas duras del harness. |
+| D9 | **Sin deploy ni secretos**. Cambios de sistema (`/etc/udev`, config del WM actual **River/qwertywm** o Sway alternativo) con backup verificable y OK humano; scripts primero en dry-run. Repo local hasta que el humano decida remoto. | Reglas duras del harness. |
 
 ---
 
@@ -33,14 +33,14 @@
 | Feature Skydive | En `qviendo` | Fase |
 |---|---|---|
 | Video en vivo de pantalla + audio al modelo | Captura adaptativa con `grim` (Sway/wlr-screencopy, sin portal), JPEG downgrade + detección de cambio; audio por `pw-record` → STT o audio nativo `opencode-go` (`mimo-v2.6-flash` / `gemini-4-argon`). Sin video continuo 30 fps: se envía el último frame relevante por turno (y opcionalmente 2 frames). | v1/v2 |
-| Click, tipear, mover ventanas, navegar apps | `computer-use-linux` CLI/JSON (Sway 1.10+: `ext-transient-seat-v1`, `grim`, `wtype`, `/dev/uinput`, AT-SPI, `list/activate/move windows`); el contrato de acciones traduce a esas operaciones. | v0/v1 |
+| Click, tipear, mover ventanas, navegar apps | `computer-use-linux` CLI/JSON (Wayland: `wlr-foreign-toplevel` en River/qwertywm y Sway, `grim`, `wtype`, `/dev/uinput`, AT-SPI, `list/activate/move windows`); el contrato de acciones traduce a esas operaciones. | v0/v1 |
 | Cursor visible + anotaciones (círculos, texto) | Overlay GTK4 layer-shell con cursor virtual/ripple, círculos/flechas/texto con TTL; se oculta antes de cada captura. | v1/v3 |
 | Pausa y confirmación antes de acciones sensibles | `policy.py` + modal bloqueante; lista explícita (§8); timeout = denegar. | v1/v3 |
 | Stop con botón o Esc Esc en 1 s | Botón Stop en overlay + `qviendo stop` + monitor evdev de teclado físico para doble Esc (≤1 s). | v0 |
 | Velocidad de cursor Default/Fastest | Config `cursor_speed`; controla duración del glide visual / delay antes de dispatch. | v3 |
 | Input humano tiene prioridad | Monitor evdev read-only de dispositivos físicos (filtra virtuales de CUL/wtype); si hay movimiento/tecla humana durante THINKING/EXECUTING → pausa y cancela. | v0/v1 |
 | Privacidad: no guarda video/audio | Buffers en RAM; sin archivos de frames/audio; guardrail de auditoría de filesystem en tests. | v1/v2 |
-| Hotkey global Control-Space, switch voz/texto Cmd-D | Sway `bindsym Control+space` → `qviendo hotkey toggle`; `Control+Alt+d` (no `Mod4+d`, que en Sway suele ser lanzador; no `Ctrl+D`, que es EOF en terminales) → `qviendo hotkey mode`. Configurable. | v2 |
+| Hotkey global Control-Space, switch voz/texto Cmd-D | River/qwertywm `qwertywmctl bind Control+space spawn qviendo hotkey toggle`; `Control+Alt+d` → `qviendo hotkey mode` (equivalente `bindsym` en Sway alternativo). No se usa `Mod4+d` (launcher) ni `Ctrl+D` (EOF en terminales). Configurable. | v2 |
 | Reacción rápida / OSWorld | Metas propias medidas: p50 turno de modelo, p50 fin-voz→acción, stop <200 ms, captura <100 ms. | v1/v2 bench |
 
 ---
@@ -55,7 +55,7 @@
 4. **Brain adapter (`brain/`)**: interfaz `complete(messages, frames, audio?)`; primario `opencode.py` contra API local v2 con `deepseek-v4.1-flash`; cadena de fallback `opencode-go` free y `freellmapi.py` opcional.
 5. **Contrato/validador (`actions.py`)**: JSON Schema + validación semántica (rangos, claves, límites); reparación una vez; nunca ejecuta texto libre del modelo.
 6. **Policy engine (`policy.py`)**: clasifica acción en `allow` / `confirm` / `deny`; consulta app/ventana/AT-SPI cuando hace falta; no confía en el `risk` que declare el modelo.
-7. **Ejecutor (`executor.py`)**: traduce acciones a invocaciones `computer-use-linux` (CLI JSON o MCP stdio; se elige en P0) + `wtype`/`swaymsg` si corresponde; post-acción siempre por captura propia.
+7. **Ejecutor (`executor.py`)**: traduce acciones a invocaciones `computer-use-linux` (CLI JSON o MCP stdio; se elige en P0) + `wtype` si corresponde; contexto de ventana vía `compositor.py` (`qwertywmctl get state` en River/qwertywm, `swaymsg -t get_tree` en Sway, fallback CUL `focused_window`); post-acción siempre por captura propia.
 8. **Monitor de input humano (`human_input.py`)**: lee `evdev` sin grab (no altera eventos) de mouse/teclado físicos; detecta actividad y doble Esc; ignora dispositivos virtuales del agente. No loguea teclas.
 9. **Audio/STT (`audio.py`, `stt/`)**: `pw-record`/`pw-cat` a buffer anónimo 16 kHz mono; VAD o push-to-talk; adapters intercambiables.
 10. **Hotkey/control (`control.py`)**: socket Unix `$XDG_RUNTIME_DIR/qviendo/control.sock` (0700); `qviendo hotkey toggle|mode`, `qviendo stop`, `qviendo status`, `qviendo do "..."` hablan con el daemon.
@@ -279,7 +279,7 @@ cargo install computer-use-linux --locked    # instala bin, cosmic helper e indi
 computer-use-linux doctor | jq .readiness
 ```
 
-Criterio doctor: `can_register_mcp_tools`, `can_build_accessibility_tree`, `can_send_development_input`, `can_query_windows` en `true`, `blockers` vacío; ruta de screenshot `grim`, ventanas por `swaymsg`, input por `uinput`/`ext-transient-seat-v1`/`wtype`. En el daemon: `COMPUTER_USE_LINUX_INDICATOR=0`, `COMPUTER_USE_LINUX_ENABLE_SHELL=0`, `COMPUTER_USE_LINUX_ENABLE_REPL=0`. En P0 se guarda un fixture de `doctor` y se define si el executor usa CLI JSON o MCP stdio (interfaz interna `executor.py` los abstrae).
+Criterio doctor: `can_register_mcp_tools`, `can_build_accessibility_tree`, `can_send_development_input`, `can_query_windows` en `true`, `blockers` vacío; ruta de screenshot `grim`, ventanas/contexto por `qwertywmctl get state` (River/qwertywm actual) o `swaymsg -t get_tree` (Sway alternativo) o CUL `focused_window`, input por `uinput`/`ext-transient-seat-v1`/`wtype`. `swaymsg` no es requerido si qwertywm responde. En el daemon: `COMPUTER_USE_LINUX_INDICATOR=0`, `COMPUTER_USE_LINUX_ENABLE_SHELL=0`, `COMPUTER_USE_LINUX_ENABLE_REPL=0`. En P0 se guarda un fixture de `doctor` y se define si el executor usa CLI JSON o MCP stdio (interfaz interna `executor.py` los abstrae).
 
 ### 9.3 uinput, udev, permisos
 
@@ -296,19 +296,29 @@ ls -l /dev/uinput    # esperado: crw-rw---- root qviendo
 ```
 Cerrar sesión y volver a entrar por los grupos. `qviendo doctor` verifica apertura de `/dev/uinput` y lectura de `/dev/input/event*`; si no hay permiso de evdev, **la pausa por input humano queda bloqueada** y no se habilita el loop por defecto (solo modo test explícito).
 
-### 9.4 Sway
+### 9.4 River/qwertywm (WM actual) y Sway (alternativo)
 
-Backup de `~/.config/sway/config` y agregar `include ~/.config/sway/qviendo.conf` (o copiar el snippet). `contrib/sway/qviendo.conf`:
+**Actual: River 0.5.2 + qwertywm** (`/usr/local/bin/qwertywmctl`, wrapper de weirctl; `riverctl` no está instalado). `~/.config/qwertywm/config` es un shell script sourceado por `~/.config/river/init`. Backup de `~/.config/qwertywm/config`, agregar `. ~/.config/qwertywm/qviendo.conf` y recargar con `qwertywmctl reload-config`. `contrib/qwertywm/qviendo.conf`:
+
+```sh
+command -v qviendo >/dev/null 2>&1 && (qviendo daemon --ensure >/dev/null 2>&1 &)
+qwertywmctl bind Control+space spawn qviendo hotkey toggle
+qwertywmctl bind Control+Alt+d spawn qviendo hotkey mode
+```
+- Sintaxis real `qwertywmctl bind <mods+key> spawn <cmd...>`; el parser acepta `Control`/`Ctrl` (alias) y `space`/`d` como Sway. El config se sourcea en primer plano: el daemon va en background con `--ensure` (lock/socket en `$XDG_RUNTIME_DIR/qviendo`, sin duplicar en reload). `qviendo` debe estar en PATH o usar ruta/PYTHONPATH.
+- Contexto de ventana: `qwertywmctl get state` (JSON con `focused_window`/`windows`, `outputs` con `usable`) vía `compositor.py`; fallback CUL `focused_window` (wlr-foreign-toplevel) y `swaymsg -t get_tree` para Sway. `doctor` reporta `compositor` detectado (`qwertywm`/`river`/`sway`/`desconocido`).
+- Overlay tier 1 (`Gtk4LayerShell`) y `grim` funcionan en River; el modal del smoke recibe `y`/`n` con `wtype` (verificado) y CUL/uinput queda como alternativa.
+
+**Alternativo: Sway**. Backup de `~/.config/sway/config` y agregar `include ~/.config/sway/qviendo.conf`. `contrib/sway/qviendo.conf`:
 
 ```
 exec_always --no-startup-id qviendo daemon --ensure
 bindsym Control+space exec --no-startup-id qviendo hotkey toggle
 bindsym Control+Alt+d exec --no-startup-id qviendo hotkey mode
 ```
-- `--ensure` usa lock/socket en `$XDG_RUNTIME_DIR/qviendo` para no duplicar daemon en `swaymsg reload`.
 - No se usa `Mod4+d` (launcher) ni `Control+d` (EOF en terminales). Hotkeys configurables.
-- Doble Esc no se bindea en Sway (rompería apps): lo detecta `human_input.py` por evdev.
-- En Sway no hay systemd user; el daemon vive en la sesión Sway. Supervisión opcional con `supervise-daemon` de OpenRC desde el mismo `exec` (sin servicio root), o `qviendo daemon --ensure` + `qviendo status`. No se instala `/etc/init.d/qviendo` salvo pedido.
+- Doble Esc no se bindea en el WM (rompería apps): lo detecta `human_input.py` por evdev.
+- El daemon vive en la sesión del usuario (sin systemd user). Supervisión opcional con `supervise-daemon` de OpenRC (sin servicio root), o `qviendo daemon --ensure` + `qviendo status`. No se instala `/etc/init.d/qviendo` salvo pedido.
 
 ### 9.5 Audio, Python y opencode
 
@@ -454,7 +464,7 @@ Los escenarios usan frames JPEG sintéticos o de apps de prueba con datos falsos
 | OAuth expirado / server opencode caído / rate limits del primario | Sesión se pausa o cambia de modelo | Fallback en cadena a free de `opencode-go` y luego `freellmapi` opcional; backoff; error visible en overlay; no loop infinito; `doctor` chequea auth/serving sin exponer tokens |
 | Persistencia/privacidad de logs | Fuga de pantalla | Sin logs de frames/texto; buffers en RAM; auditoría fs automatizada; overlay oculto antes de capturar |
 | ROCm en Gentoo para RX 6600 (gfx1032 no oficial) | Qwen local no corre en GPU | Timebox 1 día: `HSA_OVERRIDE_GFX_VERSION=10.3.0`, probar `rocm-smi`/PyTorch; fallback CPU/ONNX (más lento); si no convence, Qwen queda opción dormida y el ganador es cloud/opencode; no bloquea v2 |
-| Sin portal Wayland / app XWayland sin AT-SPI | Fallan clicks semánticos o captura | Sway usa `grim` (wlr-screencopy) sin portal; CUL soporta Sway/XWayland por `swaymsg`; usar coordenadas de frame cuando no hay AT-SPI; calibrar offsets/decoration/scale en P0; XWayland se prueba explícitamente |
+| Sin portal Wayland / app XWayland sin AT-SPI | Fallan clicks semánticos o captura | River/qwertywm y Sway usan `grim` (wlr-screencopy) sin portal; CUL usa `wlr-foreign-toplevel` (y `swaymsg` como compat) para ventanas; usar coordenadas de frame cuando no hay AT-SPI; calibrar offsets/decoration/scale en P0; XWayland se prueba explícitamente |
 | Overlay layer-shell no click-through o tapado por fullscreen | Molesta al usuario / no se ve Stop | Validar input region/`set_keyboard_mode` en P0; fallback helper C con `wl_surface.set_input_region` vacío; separar HUD (passthrough) de panel interactivo; probar fullscreen en Sway y documentar límite |
 | Overlay contamina screenshot | Modelo ve su propio HUD o alucina | Handshake `hide` con ACK y timeout; si falla, se aborta captura; test de píxeles; CUL-indicator off; nunca screenshot con modal abierto |
 | Input sintético de CUL/wtype confundido con humano | Pausa falsa o no pausa | Relevar nombres/VID:PID de dispositivos virtuales en P0 y filtrarlos; probar Esc doble y movimiento con CUL en loop; si es indistinguible, usar seat transitorio/background y test de integración |
@@ -462,7 +472,7 @@ Los escenarios usan frames JPEG sintéticos o de apps de prueba con datos falsos
 | Latencia del modelo/sesión opencode | UX pobre | Turnos con 1–3 acciones, prompts cortos, contexto acotado (aunque haya 1M), single-flight, medir p50/p95; si opencode agrega overhead, priorizar proxy directo; no prometer 17x |
 | `grim` spawn por frame es lento | Baja tasa de refresco | Medir; bajar resolución/fps; solo capturar cuando hay cambio o tras acción; opcional captura continua en proceso si hiciera falta (v3) |
 | Audio del micrófono sensible / VAD falso | Escucha no deseada | Push-to-talk default; indicador visible; VAD opt-in; no grabar a disco; hotkey y kill durante escucha; nunca loguear audio |
-| Conflictos de hotkeys en Sway | No responde o rompe flujo | `Control+space` / `Control+Alt+d` configurables; `qviendo daemon --ensure`; documentar conflicto con IME/fuzzel; no usar Mod4+d ni Ctrl+D |
+| Conflictos de hotkeys en River/qwertywm o Sway | No responde o rompe flujo | `qwertywmctl bind`/`bindsym` con `Control+space` / `Control+Alt+d` configurables; `qviendo daemon --ensure`; documentar conflicto con IME/fuzzel; no usar Mod4+d ni Ctrl+D |
 | Multimonitor / escalas fraccionadas | Clicks desviados | Captura por monitor enfocado con origin/scale; calibración por grilla; tests con 1 y 2 monitores/escala si el humano los tiene; guardar transform por output |
 | Secretos en el repo/entorno | Fuga | `.gitignore` para `.env`, corpus de audio, resultados raw, `memory/`, `*.wav`; no leer `~/.config/qwerty` ni tokens; `doctor` solo reporta presencia de env, nunca valores |
 
@@ -479,13 +489,14 @@ Los escenarios usan frames JPEG sintéticos o de apps de prueba con datos falsos
 ├── src/qviendo/
 │   ├── __init__.py  __main__.py  cli.py  config.py
 │   ├── daemon.py  control.py  session.py  state.py
-│   ├── capture.py  overlay.py  executor.py  actions.py  policy.py
+│   ├── compositor.py  capture.py  overlay.py  executor.py  actions.py  policy.py
 │   ├── human_input.py  hotkey.py  audio.py
 │   ├── brain/base.py  brain/opencode.py  brain/freellmapi.py
 │   ├── stt/base.py  stt/qwen.py  stt/groq.py  stt/opencode_audio.py
 │   └── stt/opencode_voice.py  stt/freellmapi.py
 ├── contrib/
-│   ├── sway/qviendo.conf
+│   ├── qwertywm/qviendo.conf              # WM actual (River/qwertywm)
+│   ├── sway/qviendo.conf                  # compatible alternativo
 │   ├── udev/70-qviendo.rules
 │   ├── opencode/qviendo.json               # perfil mínimo sin MCP/tools
 │   └── openrc/supervise-daemon.example     # nota: OpenRC/Sway; sin servicio root
@@ -511,7 +522,7 @@ Reglas de repo: nada de audio/imágenes reales ni `.env`/keys; resultados de ben
 
 1. **P0 opencode**: confirmar que el server local v2 puede usarse con perfil dedicado sin MCPs y que la auth OAuth sigue funcionando; si opencode persiste imágenes de sesión, definir si se acepta borrar sesión+adjuntos o si se busca ruta sin persistencia.
 2. **Permisos de sistema**: OK para grupo `input` (lectura de evdev, necesario para pausa por input humano y doble Esc) y regla udev de `uinput`; backup previo de Sway config/udev.
-3. **Hotkeys**: confirmar `Control+space` y `Control+Alt+d` (o elegir otras) antes de tocar `~/.config/sway/config`.
+3. **Hotkeys**: confirmar `Control+space` y `Control+Alt+d` (o elegir otras) antes de tocar `~/.config/qwertywm/config` (WM actual; backup previo) o `~/.config/sway/config` (alternativo).
 4. **STT**: grabar el corpus de 40 frases (humano) y exportar credenciales de Groq en la sesión de benchmark; confirmar Qwen local GPU/CPU y tiempo de descarga.
 5. **Modelo**: ya cerrado (`opencode-go/deepseek-v4.1-flash`); solo falta confirmar en P0 que la API local lo expone con imagen y que el fallback free funciona.
 

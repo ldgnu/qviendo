@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real Sway/Wayland smoke test for the qviendo GTK4 layer-shell overlay (v1b).
+"""Real Wayland smoke test (River/qwertywm; Sway compatible) for the qviendo GTK4 layer-shell overlay (v1b).
 
 Verifies on the live session:
   * `overlay --check` reports GTK4 + Gtk4LayerShell ready;
@@ -14,8 +14,9 @@ Verifies on the live session:
     with no answer, and returns `approve` / `deny` when our own modal receives
     synthetic keys y / n via wtype (never clicks user apps).
 
-Run from repo root in the graphical session (root/test shell needs the same
-XDG_RUNTIME_DIR/WAYLAND_DISPLAY/SWAYSOCK as Sway):
+Run from repo root in the graphical session (needs the same
+XDG_RUNTIME_DIR/WAYLAND_DISPLAY as the compositor; SWAYSOCK is not required on
+River/qwertywm):
     PYTHONPATH=src python3 scripts/smoke_overlay.py
 """
 from __future__ import annotations
@@ -36,7 +37,7 @@ from PIL import Image, ImageChops
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from qviendo.capture import capture_frame  # noqa: E402
+from qviendo.capture import capture_frame, process_screenshot_bytes  # noqa: E402
 from qviendo.overlay import OverlayClient, check_overlay  # noqa: E402
 
 
@@ -158,8 +159,14 @@ def main() -> int:
             baseline_magenta = _magenta_count(bimg)
             screen_w, screen_h = bimg.size
             baseline_img = bimg.copy()
+        # Reference through capture.py pipeline (downscale+JPEG) so desktop
+        # content that already contains magenta does not break the pixel proof.
+        baseline_frame = process_screenshot_bytes(baseline_png)
+        with Image.open(io.BytesIO(baseline_frame.jpeg)) as bfimg:
+            baseline_capture_magenta = _magenta_count(bfimg)
         report["steps"]["baseline_hidden"] = {
             "magenta_pixels": baseline_magenta,
+            "capture_py_magenta_pixels": baseline_capture_magenta,
             "size": [screen_w, screen_h],
         }
 
@@ -294,17 +301,22 @@ def main() -> int:
         }
 
         regions = st2.get("input_regions") or {}
+        overlay_visible = direct_magenta >= baseline_magenta + 1000
+        capture_tolerance = max(50, baseline_capture_magenta // 5)
+        overlay_absent = frame_magenta <= baseline_capture_magenta + capture_tolerance
         report["pixel_proof"] = {
             "baseline_magenta_pixels": baseline_magenta,
+            "baseline_capture_py_magenta_pixels": baseline_capture_magenta,
             "direct_magenta_pixels": direct_magenta,
             "capture_py_magenta_pixels": frame_magenta,
-            "overlay_visible_in_direct_grim": direct_magenta > 0,
-            "overlay_absent_in_capture_py": frame_magenta == 0,
+            "direct_delta_vs_baseline": direct_magenta - baseline_magenta,
+            "capture_tolerance_pixels": capture_tolerance,
+            "overlay_visible_in_direct_grim": overlay_visible,
+            "overlay_absent_in_capture_py": overlay_absent,
         }
         report["ok"] = (
-            baseline_magenta == 0
-            and direct_magenta > 0
-            and frame_magenta == 0
+            overlay_visible
+            and overlay_absent
             and ping_after
             and decision_timeout == "timeout"
             and report["steps"]["confirm_approve"]["active"]

@@ -7,6 +7,15 @@ import qviendo.doctor as doctor
 
 
 class TestDoctor(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(
+            doctor,
+            "_compositor_check",
+            return_value=self._ready_check("compositor"),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _ready_check(self, name, *a, **k):
         return {"status": "ready", "required": True, "detail": {}, "instruction": None}
 
@@ -172,6 +181,127 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(res["detail"]["missing_capabilities"], ["can_query_windows"])
         self.assertIn("can_query_windows", res["instruction"])
         self.assertNotIn("AT-SPI", res["instruction"])
+
+
+class TestDoctorCompositor(unittest.TestCase):
+    def test_doctor_compositor_qwertywm_ready_without_swaymsg(self):
+        info = {
+            "compositor": "qwertywm",
+            "source": "qwertywmctl get state",
+            "available": True,
+            "qwertywmctl_present": True,
+            "swaymsg_present": False,
+            "errors": [],
+            "context": {
+                "app_id": "kitty",
+                "window_title": "term",
+                "workspace": "2",
+                "monitor": "HDMI-A-1",
+                "geometry": {"x": 0, "y": 24, "width": 1920, "height": 1056},
+                "output": {"name": "HDMI-A-1", "width": 1920, "height": 1080, "usable": {"x": 0, "y": 24, "width": 1920, "height": 1056}},
+                "screen_count": 1,
+                "multiple_screens": False,
+            },
+        }
+        with mock.patch.object(doctor, "probe_compositor", return_value=info):
+            res = doctor._compositor_check()
+        self.assertTrue(res["required"])
+        self.assertEqual(res["status"], "ready")
+        self.assertEqual(res["detail"]["compositor"], "qwertywm")
+        self.assertEqual(res["detail"]["source"], "qwertywmctl get state")
+        self.assertFalse(res["detail"]["swaymsg_required"])
+        self.assertFalse(res["detail"]["swaymsg_present"])
+        self.assertEqual(res["detail"]["focused_window"]["app_id"], "kitty")
+        self.assertEqual(res["detail"]["focused_window"]["title_len"], len("term"))
+        self.assertNotIn("window_title", res["detail"]["focused_window"])
+        self.assertNotIn("term", json.dumps(res["detail"]))
+
+    def test_doctor_compositor_sway_fallback_ready(self):
+        info = {
+            "compositor": "sway",
+            "source": "swaymsg -t get_tree",
+            "available": True,
+            "qwertywmctl_present": False,
+            "swaymsg_present": True,
+            "errors": [],
+            "context": {
+                "app_id": "firefox",
+                "window_title": "web",
+                "monitor": "DP-1",
+                "output": {"name": "DP-1", "width": 1920, "height": 1080},
+                "screen_count": 1,
+                "multiple_screens": False,
+            },
+        }
+        with mock.patch.object(doctor, "probe_compositor", return_value=info):
+            res = doctor._compositor_check()
+        self.assertEqual(res["status"], "ready")
+        self.assertEqual(res["detail"]["compositor"], "sway")
+
+    def test_doctor_compositor_absent_blocked_with_instruction(self):
+        info = {
+            "compositor": "desconocido",
+            "source": None,
+            "available": False,
+            "qwertywmctl_present": False,
+            "swaymsg_present": False,
+            "errors": ["qwertywmctl no encontrado"],
+            "context": {},
+        }
+        with mock.patch.object(doctor, "probe_compositor", return_value=info):
+            res = doctor._compositor_check()
+        self.assertEqual(res["status"], "blocked")
+        self.assertTrue(res["required"])
+        self.assertTrue(res["instruction"])
+        self.assertIn("qwertywmctl", res["instruction"])
+        self.assertEqual(res["detail"]["compositor"], "desconocido")
+        self.assertFalse(res["detail"]["swaymsg_required"])
+
+    def test_doctor_compositor_probe_exception_blocks_without_crash(self):
+        with mock.patch.object(doctor, "probe_compositor", side_effect=TypeError("boom")):
+            res = doctor._compositor_check()
+        self.assertEqual(res["status"], "blocked")
+        self.assertTrue(res["required"])
+        self.assertTrue(res["instruction"])
+        self.assertEqual(res["detail"]["compositor"], "desconocido")
+        self.assertTrue(any("TypeError" in e for e in res["detail"]["errors"]))
+
+    def test_doctor_compositor_weird_probe_payload_blocks_without_crash(self):
+        for payload in (None, "weird", 123, {"context": "not-a-dict", "available": "yes",
+                                             "compositor": 5, "errors": "bad"}):
+            with mock.patch.object(doctor, "probe_compositor", return_value=payload):
+                res = doctor._compositor_check()
+            self.assertEqual(res["status"], "blocked", payload)
+            self.assertTrue(res["instruction"])
+            self.assertEqual(res["detail"]["focused_window"], None)
+            self.assertFalse(res["detail"]["available"])
+
+    def test_doctor_compositor_weird_context_does_not_leak_title(self):
+        info = {
+            "compositor": "qwertywm",
+            "source": "qwertywmctl get state",
+            "available": True,
+            "context": {
+                "app_id": 123,
+                "window_title": "SECRET_TITLE_VALUE",
+                "workspace": {"bad": 1},
+                "monitor": ["bad"],
+                "geometry": "bad",
+                "output": "weird",
+                "screen_count": "many",
+                "multiple_screens": "yes",
+            },
+        }
+        with mock.patch.object(doctor, "probe_compositor", return_value=info):
+            res = doctor._compositor_check()
+        self.assertEqual(res["status"], "ready")
+        text = json.dumps(res)
+        self.assertNotIn("SECRET_TITLE_VALUE", text)
+        self.assertEqual(res["detail"]["focused_window"]["title_len"], len("SECRET_TITLE_VALUE"))
+        self.assertIsNone(res["detail"]["focused_window"]["app_id"])
+        self.assertIsNone(res["detail"]["output"])
+        self.assertIsNone(res["detail"]["screen_count"])
+        self.assertIsNone(res["detail"]["multiple_screens"])
 
 
 if __name__ == "__main__":

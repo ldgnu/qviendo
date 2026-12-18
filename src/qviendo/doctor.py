@@ -14,15 +14,15 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import __version__
+from .compositor import probe as probe_compositor
 from .config import FALLBACK_FREE_MODELS, PRIMARY_MODEL, PRIMARY_PROVIDER
 from .executor import build_cul_env, find_cul_binary
 from .human_input import evdev_status
 from .overlay import LAYER_SHELL_INSTRUCTION, check_overlay
 
 REQUIRED_BINARIES = {
-    "grim": "Instalar grim (captura wlroots/Sway).",
+    "grim": "Instalar grim (captura wlroots/River/qwertywm/Sway).",
     "wtype": "Instalar wtype (teclado Wayland).",
-    "swaymsg": "Instalar sway (swaymsg para ventanas/foco).",
     "pw_record": "Instalar pipewire/pw-record (audio en v2).",
     "ffmpeg": "Instalar ffmpeg (normalización de audio en v2).",
 }
@@ -42,6 +42,59 @@ def _binary_check(binary: str, instruction: str) -> dict:
     if path:
         return _check(binary, "ready", {"found": True, "path": path})
     return _check(binary, "blocked", {"found": False}, instruction)
+
+
+def _compositor_check() -> dict:
+    """Window/output context via qwertywmctl, swaymsg or CUL (not swaymsg-only)."""
+    errors: list[str] = []
+    try:
+        raw_info = probe_compositor(timeout=1.5)
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"probe_compositor error: {type(exc).__name__}")
+        raw_info = {}
+    info = raw_info if isinstance(raw_info, dict) else {}
+    raw_ctx = info.get("context")
+    ctx = raw_ctx if isinstance(raw_ctx, dict) else {}
+    raw_errors = info.get("errors")
+    if isinstance(raw_errors, list):
+        errors.extend(str(e)[:200] for e in raw_errors)
+    focused = None
+    if ctx:
+        title = ctx.get("window_title")
+        focused = {
+            "app_id": ctx.get("app_id") if isinstance(ctx.get("app_id"), str) else None,
+            "title_len": len(title) if isinstance(title, str) else None,
+            "workspace": ctx.get("workspace"),
+            "monitor": ctx.get("monitor"),
+            "geometry": ctx.get("geometry"),
+        }
+    output = ctx.get("output")
+    available = info.get("available") is True
+    detail = {
+        "compositor": info.get("compositor") if isinstance(info.get("compositor"), str) else "desconocido",
+        "source": info.get("source") if isinstance(info.get("source"), str) else None,
+        "available": available,
+        "parseable": available,
+        "qwertywmctl_present": info.get("qwertywmctl_present") is True,
+        "swaymsg_present": info.get("swaymsg_present") is True,
+        "swaymsg_required": False,
+        "focused_window": focused,
+        "output": output if isinstance(output, dict) else None,
+        "screen_count": ctx.get("screen_count") if isinstance(ctx.get("screen_count"), int) else None,
+        "multiple_screens": ctx.get("multiple_screens") if isinstance(ctx.get("multiple_screens"), bool) else None,
+        "errors": errors,
+    }
+    if available:
+        return _check("compositor", "ready", detail)
+    return _check(
+        "compositor",
+        "blocked",
+        detail,
+        "No se pudo obtener contexto de ventana: verificar `qwertywmctl get state` "
+        "(qwertywm/River), `swaymsg -t get_tree` (Sway) o `computer-use-linux doctor` "
+        "(can_query_windows). En River sin qwertywmctl instalar qwertywm/weirctl; "
+        "swaymsg NO es requerido si qwertywmctl responde.",
+    )
 
 
 def _uinput_check() -> dict:
@@ -508,6 +561,7 @@ def run_doctor() -> dict:
     for name, instruction in REQUIRED_BINARIES.items():
         binary = name.replace("_", "-") if name == "pw_record" else name
         checks[name] = _binary_check(binary, instruction)
+    checks["compositor"] = _compositor_check()
     checks["uinput"] = _uinput_check()
     checks["evdev"] = _evdev_check()
     checks["gtk4_layer_shell"] = _gtk_layer_shell_check()

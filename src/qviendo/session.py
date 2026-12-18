@@ -39,6 +39,7 @@ from typing import Any, Callable
 from .actions import ActionValidationError, validate_envelope
 from .brain.base import BrainProtocolError
 from .capture import CapturedFrame, capture_frame
+from .compositor import window_context as _compositor_window_context
 from .config import overlay_socket_path, state_dir
 from .overlay import OverlayClient
 from .policy import decide as policy_decide
@@ -96,43 +97,13 @@ class SessionLog:
 
 
 def focused_window_context(timeout: float = 1.0) -> dict:
-    """Return focused Sway window metadata via `swaymsg -t get_tree` (best effort)."""
-    try:
-        proc = subprocess.run(
-            ["swaymsg", "-t", "get_tree"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout,
-            check=False,
-        )
-        if proc.returncode != 0 or not proc.stdout:
-            return {}
-        tree = json.loads(proc.stdout.decode("utf-8", "replace"))
-    except Exception:
-        return {}
-    found: dict | None = None
+    """Return focused window/output metadata from the active compositor.
 
-    def walk(node: dict, output: str | None = None) -> None:
-        nonlocal found
-        if found is not None or not isinstance(node, dict):
-            return
-        if node.get("type") == "output":
-            output = node.get("name") or output
-        if node.get("focused") and node.get("type") in ("con", "floating_con"):
-            found = {
-                "app_id": node.get("app_id"),
-                "window_title": node.get("name"),
-                "window_id": node.get("id"),
-                "monitor": output,
-                "in_terminal": False,
-            }
-            return
-        for child in list(node.get("nodes") or []) + list(node.get("floating_nodes") or []):
-            walk(child, output)
-
-    walk(tree)
-    return found or {}
-
+    Sources (in order): ``qwertywmctl get state`` (qwertywm/River),
+    ``swaymsg -t get_tree`` (Sway), CUL MCP ``focused_window``. Best effort:
+    returns ``{}`` when nothing is available (see ``compositor.probe``).
+    """
+    return _compositor_window_context(timeout=timeout)
 
 def _default_capture(seq: int) -> CapturedFrame:
     client = OverlayClient(overlay_socket_path(), timeout=1.0)
@@ -637,7 +608,14 @@ class SessionController:
             "focused_window": {
                 "app_id": window.get("app_id"),
                 "window_title": window.get("window_title"),
+                "window_id": window.get("window_id"),
+                "workspace": window.get("workspace"),
                 "monitor": window.get("monitor"),
+                "geometry": window.get("geometry"),
+                "output": window.get("output"),
+                "multiple_screens": window.get("multiple_screens"),
+                "screen_count": window.get("screen_count"),
+                "compositor": window.get("compositor"),
                 "in_terminal": window.get("in_terminal"),
             },
             "frame": frame.metadata(),
@@ -792,6 +770,9 @@ class SessionController:
                 "window_title": window.get("window_title"),
                 "window_id": window.get("window_id"),
                 "app_id": window.get("app_id"),
+                "workspace": window.get("workspace"),
+                "monitor": window.get("monitor"),
+                "geometry": window.get("geometry"),
                 "in_terminal": bool(window.get("in_terminal"))
                 or self._looks_terminal(window),
             }

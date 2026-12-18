@@ -30,6 +30,14 @@ CLI de input (`click`, `type_text`, etc.); el input se envía por MCP stdio
 | `annotate` | — | — | Solo overlay (no input). |
 | `ask_confirm` / `done` | — | — | Manejados por el controlador/policy, no por executor. |
 
+## Contexto de ventana en River/qwertywm
+
+En River 0.5.2 + qwertywm el contexto de ventana usa `qwertywmctl get state`
+(`qviendo/compositor.py`); CUL consulta el foco por `wlr-foreign-toplevel`
+(`focused_window`/`list_windows`, sin geometría ni workspace) y `swaymsg` queda
+como compatibilidad Sway. `doctor` reporta `compositor` y no exige `swaymsg` si
+qwertywm responde.
+
 ## Fixture y tests
 
 - `tests/fixtures/cul_tools.json` contiene los `inputSchema` reales de las 5 tools
