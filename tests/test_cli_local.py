@@ -8,7 +8,13 @@ from pathlib import Path
 from unittest import mock
 
 from qviendo import cli
-from qviendo.local_actions import LocalActionError, open_target, resolve_open_target
+from qviendo.local_actions import (
+    LocalActionError,
+    launch_app,
+    open_target,
+    resolve_app_desktop,
+    resolve_open_target,
+)
 
 
 class TestCliLocal(unittest.TestCase):
@@ -74,6 +80,92 @@ class TestCliLocal(unittest.TestCase):
         self.assertEqual(resolve_open_target("mailto:a@example.com"), "mailto:a@example.com")
         with tempfile.TemporaryDirectory() as td:
             self.assertEqual(resolve_open_target(td), td)
+
+    def _write_desktop(self, td, filename="heroic.desktop", body=None):
+        apps = Path(td) / "applications"
+        apps.mkdir(parents=True, exist_ok=True)
+        if body is None:
+            body = (
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=Heroic Games Launcher\n"
+                "Name[es]=Heroic\n"
+                "Exec=/usr/bin/heroic %u --flag=%f\n"
+                "Hidden=false\n"
+            )
+        (apps / filename).write_text(body, encoding="utf-8")
+        return apps
+
+    def test_open_app_resolves_desktop_and_launches_exec_argv_without_shell(self):
+        with tempfile.TemporaryDirectory() as td:
+            apps = self._write_desktop(td)
+            entry = resolve_app_desktop("heroic", [apps])
+            self.assertEqual(entry["id"], "heroic")
+            calls = []
+
+            class FakeProc:
+                def wait(self, timeout=None):
+                    calls.append(("wait", timeout))
+                    return 0
+
+            def fake_popen(cmd, **kwargs):
+                calls.append((cmd, kwargs))
+                return FakeProc()
+
+            res = launch_app(
+                "heroic",
+                apps_dirs=[apps],
+                which=lambda _: None,
+                popen_factory=fake_popen,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["desktop_id"], "heroic")
+            cmd = calls[0][0]
+            self.assertEqual(cmd, ["/usr/bin/heroic"])
+            self.assertTrue(calls[0][1]["start_new_session"])
+            self.assertIs(calls[0][1]["stdin"], __import__("subprocess").DEVNULL)
+            # gtk-launch preferred when available
+            calls.clear()
+            res2 = launch_app(
+                "Heroic Games Launcher",
+                apps_dirs=[apps],
+                which=lambda b: "/usr/bin/gtk-launch" if b == "gtk-launch" else None,
+                popen_factory=lambda cmd, **kw: (calls.append((cmd, kw)) or FakeProc()),
+            )
+            self.assertTrue(res2["ok"])
+            self.assertEqual(calls[0][0], ["/usr/bin/gtk-launch", "heroic"])
+
+    def test_open_app_missing_or_invalid_does_not_execute(self):
+        with tempfile.TemporaryDirectory() as td:
+            apps = self._write_desktop(td)
+            called = []
+            res = launch_app(
+                "inexistente",
+                apps_dirs=[apps],
+                which=lambda _: None,
+                popen_factory=lambda *a, **k: called.append(1),
+            )
+            self.assertFalse(res["ok"])
+            self.assertIn("no encontrada", res["error"])
+            self.assertEqual(called, [])
+            for bad in ("../heroic", "-flag", "a;b", "/usr/bin/heroic", ""):
+                res_bad = launch_app(bad, apps_dirs=[apps], popen_factory=lambda *a, **k: called.append(1))
+                self.assertFalse(res_bad["ok"], bad)
+            self.assertEqual(called, [])
+            # Exec using shell is rejected without launching
+            apps2 = self._write_desktop(
+                Path(td) / "sub",
+                body="[Desktop Entry]\nType=Application\nName=Evil\nExec=/bin/sh -c 'touch /tmp/x'\n",
+            )
+            res_shell = launch_app(
+                "Evil",
+                apps_dirs=[apps2],
+                which=lambda _: None,
+                popen_factory=lambda *a, **k: called.append(1),
+            )
+            self.assertFalse(res_shell["ok"])
+            self.assertIn("shell", res_shell["error"].lower())
+            self.assertEqual(called, [])
 
     def test_open_aliases_files_and_downloads(self):
         self.assertEqual(resolve_open_target("files"), str(Path.home()))

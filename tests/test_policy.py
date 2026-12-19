@@ -52,6 +52,15 @@ class TestPolicy(unittest.TestCase):
             "confirm",
         )
 
+    def test_open_app_policy_and_workspace_keys(self):
+        self.assertEqual(decide({"type": "open_app", "name": "heroic"}).level, "allow")
+        self.assertEqual(decide({"type": "open_app", "name": "firefox-esr"}).level, "allow")
+        self.assertEqual(decide({"type": "open_app", "name": "heroic"}, {"window_title": "Enviar"}).level, "allow")
+        for bad in ("", "-x", "/bin/sh", "a;b", "x" * 101):
+            self.assertEqual(decide({"type": "open_app", "name": bad}).level, "deny", bad)
+        for chord in ("Super+1", "Super+0", "Alt+1", "Super+Shift+Return"):
+            self.assertEqual(decide({"type": "press_key", "keys": chord}).level, "allow", chord)
+
     def test_envelope_worst_level(self):
         env = {
             "protocol": 1,

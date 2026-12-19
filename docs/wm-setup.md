@@ -142,6 +142,11 @@ Hotkeys ya aplicados en `~/.config/qwertywm/qviendo.conf`:
   la instrucción `do` automáticamente mostrando el transcript en el HUD.
 - `qviendo stop`, doble Esc o SIGTERM cancelan grabación/transcripción y
   terminan `pw-record`.
+- Pausa por input humano: el overlay avisa `PAUSED_HUMAN`; en modo voz
+  `Ctrl+Space` cancela la orden vieja y arranca nueva escucha; `qviendo resume`
+  reanuda la pausada si no se lanzó una nueva.
+- Atajos reales en el prompt: escritorios 1..10 `Super+1..Super+0`, DP-3 11..20
+  `Alt+1..Alt+0`, lanzador `Super+Shift+Return`; apps con `open_app`.
 - Key Groq: env `GROQ_API_KEY` o `~/.config/groq/api_key` (0600; nunca se
   imprime ni loguea).
 - Pruebas manuales: `qviendo listen` (o `--run`), `qviendo transcribe archivo.wav`.

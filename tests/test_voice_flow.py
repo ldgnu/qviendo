@@ -534,6 +534,175 @@ class TestVoiceGenerationRegression(unittest.TestCase):
             cleanup()
 
 
+class PausedVoiceSession:
+    def __init__(self, instruction, daemon, **kwargs):
+        self.instruction = instruction
+        self.daemon = daemon
+        self.session_id = "ses_paused_fake"
+        self.running = False
+        self.state = "IDLE"
+        self.executor = None
+        self.stopped_reason = None
+        self.resume_calls = 0
+        self._stop = threading.Event()
+        self._resume = threading.Event()
+        self._thread = None
+
+    def _info(self, state, reason=None):
+        return {
+            "session_id": self.session_id,
+            "state": state,
+            "actions": 0,
+            "model_calls": 0,
+            "active_model": "fake/model",
+            "last_error": None,
+            "reason": reason,
+        }
+
+    def start(self):
+        self.running = True
+        self.state = "PAUSED_HUMAN"
+        self.daemon._on_session_state("PAUSED_HUMAN", self._info("PAUSED_HUMAN", "human_activity"))
+        t = threading.Thread(target=self._wait, daemon=True)
+        self._thread = t
+        t.start()
+
+    def _wait(self):
+        while not self._stop.is_set():
+            if self._resume.is_set():
+                self._resume.clear()
+                self.state = "OBSERVING"
+                self.daemon._on_session_state("OBSERVING", self._info("OBSERVING"))
+            time.sleep(0.01)
+        self.running = False
+        self.state = "ABORTED"
+        self.daemon._on_session_state(
+            "ABORTED", self._info("ABORTED", self.stopped_reason or "stopped")
+        )
+
+    def stop(self, reason="stop"):
+        self.stopped_reason = reason
+        self.running = False
+        self._stop.set()
+
+    def resume(self):
+        self.resume_calls += 1
+        self._resume.set()
+        return True
+
+    def is_running(self):
+        return self.running
+
+    def notify_human_activity(self, source=""):
+        return True
+
+    def notify_double_esc(self):
+        self.stop("double_esc")
+
+
+class TestVoicePauseUX(unittest.TestCase):
+    def _start(self):
+        td = tempfile.TemporaryDirectory()
+        env_patch = mock.patch.dict(
+            os.environ,
+            {
+                "XDG_STATE_HOME": td.name,
+                "XDG_CONFIG_HOME": td.name,
+                "QVIENDO_VOICE_MODE": "",
+            },
+            clear=False,
+        )
+        env_patch.start()
+        sock = Path(td.name) / "control.sock"
+        overlay = FakeOverlay()
+        created = []
+        recorders = []
+
+        def factory(instruction, daemon, **kwargs):
+            s = PausedVoiceSession(instruction, daemon, **kwargs)
+            created.append(s)
+            return s
+
+        def rec_factory():
+            r = FakeRecorder()
+            recorders.append(r)
+            return r
+
+        daemon = Daemon(
+            sock_path=sock,
+            session_factory=factory,
+            enable_human_input=False,
+            allow_no_evdev=True,
+            overlay_client=overlay,
+            recorder_factory=rec_factory,
+            stt=FakeSTT(),
+        )
+        thread = threading.Thread(target=daemon.serve_forever, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                request_daemon("status", timeout=0.2, sock_path=sock)
+                break
+            except ControlUnavailable:
+                time.sleep(0.02)
+        else:
+            raise AssertionError("daemon did not start")
+
+        def cleanup():
+            daemon._stop_event.set()
+            thread.join(timeout=1.5)
+            env_patch.stop()
+            td.cleanup()
+
+        return sock, created, recorders, overlay, cleanup
+
+    def _wait(self, pred, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if pred():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def test_pause_human_then_voice_toggle_aborts_old_and_starts_listening(self):
+        sock, created, recorders, overlay, cleanup = self._start()
+        try:
+            r = request_daemon("do", sock_path=sock, instruction="orden vieja")
+            self.assertTrue(r["ok"])
+            self.assertTrue(self._wait(lambda: request_daemon("status", sock_path=sock)["state"] == "PAUSED_HUMAN"))
+            self.assertEqual(len(created), 1)
+            old = created[0]
+            request_daemon("hotkey", sock_path=sock, arg="mode")
+            rep = request_daemon("hotkey", sock_path=sock, arg="toggle")
+            self.assertTrue(rep["ok"])
+            self.assertEqual(rep.get("voice"), "listening")
+            self.assertEqual(rep.get("state"), "LISTENING")
+            self.assertTrue(self._wait(lambda: len(recorders) == 1 and recorders[0].started))
+            self.assertEqual(old.stopped_reason, "voice_new_order")
+            self.assertTrue(self._wait(lambda: old.state == "ABORTED"))
+            st = request_daemon("status", sock_path=sock)
+            self.assertTrue(st["listening"])
+            self.assertEqual(st["mode"], "voice")
+            self.assertEqual(len(created), 1)  # no new action session until transcript
+        finally:
+            cleanup()
+
+    def test_resume_still_available_for_paused_session(self):
+        sock, created, recorders, overlay, cleanup = self._start()
+        try:
+            request_daemon("do", sock_path=sock, instruction="pausada")
+            self.assertTrue(self._wait(lambda: len(created) == 1 and created[0].running))
+            self.assertTrue(self._wait(lambda: request_daemon("status", sock_path=sock)["state"] == "PAUSED_HUMAN"))
+            rep = request_daemon("resume", sock_path=sock)
+            self.assertTrue(rep["ok"])
+            self.assertTrue(rep["resumed"])
+            self.assertEqual(created[0].resume_calls, 1)
+            self.assertTrue(self._wait(lambda: request_daemon("status", sock_path=sock)["state"] == "OBSERVING"))
+        finally:
+            cleanup()
+
+
 class TestVoiceCLI(unittest.TestCase):
     def test_cli_transcribe_success_and_errors(self):
         with tempfile.TemporaryDirectory() as td:

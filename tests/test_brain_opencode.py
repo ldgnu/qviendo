@@ -127,6 +127,23 @@ class TestBrainAdapter(unittest.TestCase):
         text2 = build_prompt_text(fallback)
         self.assertIn("frame completo del escritorio 3000x1920", text2)
 
+    def test_prompt_includes_wm_environment_shortcuts_and_open_app_warning(self):
+        r = req("andá al escritorio 1 y abrí Heroic")
+        r.state["focused_window"] = {"app_id": "kitty", "compositor": "qwertywm"}
+        text = build_prompt_text(r)
+        self.assertIn("Super+1", text)
+        self.assertIn("Super+0", text)
+        self.assertIn("Alt+1", text)
+        self.assertIn("Super+Shift+Return", text)
+        self.assertIn("open_app", text)
+        self.assertIn("modificador solo", text)
+        # Sway/i3 generic hints also present when compositor differs
+        r2 = req("abrí Firefox")
+        r2.state["focused_window"] = {"app_id": "x", "compositor": "sway"}
+        t2 = build_prompt_text(r2)
+        self.assertIn("$mod+N", t2)
+        self.assertIn("open_app", t2)
+
     def test_prompt_window_capture_mode_and_app_note(self):
         r = req("click")
         r.state["frame"] = {

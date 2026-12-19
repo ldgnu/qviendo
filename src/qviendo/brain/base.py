@@ -14,8 +14,10 @@ SYSTEM_PROMPT = (
     '{"protocol":1,"say":"<mensaje breve para el usuario>","heard_text":null,'
     '"actions":[{...}]}. '
     "actions debe tener 1 a 3 acciones del contrato (click, double_click, right_click, drag, "
-    "scroll, type_text, press_key, wait, annotate, ask_confirm, done). ask_confirm y done "
+    "scroll, type_text, press_key, wait, annotate, open_app, ask_confirm, done). ask_confirm y done "
     "deben ser la única acción del turno. Las coordenadas van en píxeles del frame enviado. "
+    "Nunca emitas un modificador solo (Super, Ctrl, Alt, Shift) como press_key: una tecla "
+    "modificadora sola no hace nada; para abrir aplicaciones usá la acción open_app. "
     "Las acciones sensibles (enviar, publicar, borrar, pagar, instalar, Enter en terminal o "
     "chat, etc.) requieren confirmación humana: usa ask_confirm cuando corresponda; nunca "
     "intentes aprobar confirmaciones ni operar el overlay. No pidas contraseñas, tokens ni "
@@ -34,6 +36,7 @@ ACTION_CONTRACT_SUMMARY = {
     "press_key": {"keys": "key chord e.g. Ctrl+L, Return", "target": "optional window title"},
     "wait": {"ms": "50..5000"},
     "annotate": {"shape": "circle|arrow|text", "x": "int", "y": "int"},
+    "open_app": {"name": "app name (e.g. Heroic, firefox)"},
     "ask_confirm": {"question": "str", "reason": "str", "proposed": "one action object"},
     "done": {"summary": "str", "ok": "bool"},
 }
