@@ -917,6 +917,39 @@ class TestSession(unittest.TestCase):
                 time.sleep(0.01)
             self.assertGreater(overlay.cleared, before)
 
+    def test_open_app_executes_locally_not_through_cul_executor(self):
+        with tempfile.TemporaryDirectory() as td:
+            brain = FakeBrain([
+                env({"type": "open_app", "name": "heroic"}),
+                DONE_ENV,
+            ])
+            executor = FakeExecutor()
+            sess, log = self._make(td, "abrí Heroic", brain, executor)
+            with mock.patch("qviendo.local_actions.launch_app", return_value={"ok": True, "desktop_id": "heroic"}) as launch:
+                final = sess.run()
+            self.assertEqual(final, "DONE")
+            launch.assert_called_once_with("heroic")
+            self.assertEqual(executor.actions, [])
+            self.assertEqual(sess.actions_executed, 1)
+            raw = Path(log.path).read_text()
+            self.assertIn('"type": "open_app"', raw)
+            self.assertIn('"status": "executed"', raw)
+            self.assertNotIn("heroic", raw)  # metadata-only log: action name not persisted
+
+    def test_open_app_failure_logs_executor_error_without_crashing(self):
+        with tempfile.TemporaryDirectory() as td:
+            brain = FakeBrain([
+                env({"type": "open_app", "name": "noexiste"}),
+                DONE_ENV,
+            ])
+            executor = FakeExecutor()
+            sess, log = self._make(td, "abrí", brain, executor)
+            with mock.patch("qviendo.local_actions.launch_app", return_value={"ok": False, "error": "aplicación .desktop no encontrada"}):
+                final = sess.run()
+            self.assertEqual(final, "DONE")
+            self.assertEqual(executor.actions, [])
+            self.assertIn("executor_error", Path(log.path).read_text())
+
     def test_annotate_action_is_scaled_to_desktop_with_offset(self):
         with tempfile.TemporaryDirectory() as td:
             overlay = self._RecordingOverlay()

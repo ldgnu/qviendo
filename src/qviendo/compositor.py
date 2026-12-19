@@ -770,6 +770,39 @@ def probe(timeout: float = 1.0, *, use_cul: bool = True) -> dict:
     return info
 
 
+def shortcut_hints(compositor: str | None = None) -> dict:
+    """Real desktop/launcher shortcut hints for the prompt (config-aware)."""
+    comp = str(compositor or detect_compositor_name()).strip().lower()
+    if comp in ("qwertywm", "river"):
+        return {
+            "compositor": comp,
+            "workspaces_primary": "escritorios 1..10: Super+1..Super+9 y Super+0 (Super+1 = escritorio 1)",
+            "workspaces_secondary": "en DP-3 (escritorios 11..20): Alt+1..Alt+9 y Alt+0",
+            "launcher": "Super+Shift+Return (wmenu-run)",
+            "tip": "Para cambiar de escritorio usá press_key (ej. Super+1). Para abrir apps usá open_app.",
+        }
+    if comp == "sway":
+        return {
+            "compositor": "sway",
+            "workspaces_primary": "$mod+N (normalmente Super+1..Super+9; configurable)",
+            "launcher": "$mod+d o $mod+Shift+Return según config (usar open_app si no se conoce)",
+            "tip": "No emitas modificadores solos; usá open_app para abrir aplicaciones.",
+        }
+    if comp == "i3":
+        return {
+            "compositor": "i3",
+            "workspaces_primary": "$mod+N (normalmente Super+1..Super+9; configurable)",
+            "launcher": "$mod+d o $mod+Return según config (usar open_app si no se conoce)",
+            "tip": "No emitas modificadores solos; usá open_app para abrir aplicaciones.",
+        }
+    return {
+        "compositor": comp or "desconocido",
+        "workspaces_primary": "$mod+N (genérico; usar open_app para apps)",
+        "launcher": "desconocido; usar open_app para abrir aplicaciones",
+        "tip": "No emitas modificadores solos; usá open_app para abrir aplicaciones.",
+    }
+
+
 def window_context(timeout: float = 1.0) -> dict:
     """Return focused-window/output context from the best available source."""
     try:
@@ -785,5 +818,6 @@ __all__ = [
     "parse_qwertywm_state",
     "parse_sway_tree",
     "probe",
+    "shortcut_hints",
     "window_context",
 ]

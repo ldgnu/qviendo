@@ -64,7 +64,20 @@ Cerebro: server OpenCode dedicado con data dir privado y limpieza por turno; ver
 - **Hotkey en qwertywm/River**: `Control+Alt+d` alterna modo texto/voz (persistente y reflejado en overlay). En modo voz, `Control+space` inicia la grabación (`Escuchando…` en overlay/estado) y un segundo `Control+space` (o auto-silencio tras 0.8 s de silencio, o máximo 20 s) corta, transcribe con Groq `whisper-large-v3` y lanza automáticamente la instrucción `do`. `qviendo stop`, doble Esc o SIGTERM cancelan grabación/transcripción y terminan `pw-record`. En modo texto `Control+space` muestra/enfoca el panel de texto del overlay (segundo `Ctrl+space` lo oculta) o reanuda una sesión pausada. El daemon auto-inicia el overlay al arrancar (y antes de hotkeys/do/modal) sin duplicarlo, y lo termina al apagarse; `status.overlay` queda `running`. Las cancelaciones usan jobs/generaciones por grabación: un worker viejo bloqueado en STT no puede pisar estado ni lanzar sesiones del nuevo.
 - **Captura**: `pw-record --rate 16000 --channels 1 --format s16 -` a stdout en RAM; WAV 16 kHz mono s16 armado en memoria; nunca se escriben archivos de audio ni se persiste el transcript en `sessions.jsonl`. VAD simple por RMS: aborta si no hay voz en 5 s, corta tras 0.8 s de silencio luego de voz, tope 20 s.
 - **STT**: `GroqSTT` (`https://api.groq.com/openai/v1/audio/transcriptions`, `model=whisper-large-v3`, `language=es`, `response_format=json`, `temperature=0`), multipart desde memoria, timeout 60 s, reintento único cancelable en 429/5xx, sin reintento en 401/403, errores sin filtrar la key. Key: env `GROQ_API_KEY` o archivo `~/.config/groq/api_key` (0600 ideal; nunca se imprime/loguea). Otros adapters (`freellmapi`, `qwen`, `opencode-audio`, `opencode-voice`) quedan dormidos con estado `disabled`/`not_configured` y razón.
+- **Pausa por input humano**: si la sesión queda `PAUSED_HUMAN`, el overlay muestra el aviso; en modo voz `Ctrl+Space` (toggle) cancela la orden vieja y arranca una escucha nueva, mientras `qviendo resume` sigue reanudando la sesión pausada si no se lanzó una nueva.
 - **CLI de prueba**: `qviendo listen` (grabar+transcribir; `--run` envía `do`) y `qviendo transcribe arch.wav`. Limitaciones: falta benchmark completo de 40 frases y prueba manual con mic real; el cancelar durante el POST HTTP en curso depende del timeout (el backoff sí es cancelable).
+
+## Acción `open_app` y atajos de escritorio
+
+El contrato incluye `{"type":"open_app","name":"Heroic"}` (sin paths/shell/flags; validado y
+permitido por policy): se resuelve contra `.desktop` de `XDG_DATA_DIRS/applications` (+
+flatpak) por id/`Name`/`Name[es]`/`Exec`, se lanza con `gtk-launch` si existe o con `Exec=`
+parseado con `shlex` (argv lista, sin shell, `start_new_session`, stdio devnull) y nunca pasa
+por CUL. El prompt incluye una sección de entorno/atajos reales del WM (en qwertywm/River:
+escritorios 1..10 `Super+1..Super+0`, en DP-3 11..20 `Alt+1..Alt+0`, lanzador
+`Super+Shift+Return`; en Sway/i3 `$mod+N`) y advierte que no se emita un modificador solo;
+para "andá al escritorio 1 y abrí Heroic" el plan esperado es
+`press_key Super+1` + `open_app Heroic`.
 
 ## Entorno gráfico (River/qwertywm, Sway, i3/X11)
 

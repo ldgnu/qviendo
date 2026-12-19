@@ -1016,6 +1016,7 @@ def run_overlay(
             self.notice_text = ""
             self.mode = "text"
             self.hidden = False
+            self._paused_hint_active = False
             self.panel_open = True
             self._click_through_warned = False
             self._input_regions = {
@@ -1430,7 +1431,9 @@ def run_overlay(
 
         def _update_voice_label(self) -> None:
             shown = self._mode_display.get(self.mode, self.mode)
-            if self._transcribing:
+            if self.state in ("PAUSED_HUMAN", "PAUSED"):
+                vstate = "pausado (input humano) · Ctrl+Space nueva orden"
+            elif self._transcribing:
                 vstate = "transcribiendo…"
             elif self._listening:
                 vstate = "escuchando…"
@@ -1473,6 +1476,20 @@ def run_overlay(
                         f"estado: {self.state} · {self.run_mode}"
                     )
                     self._listening = self.state == "LISTENING"
+                    if self.state in ("PAUSED_HUMAN", "PAUSED"):
+                        hint = (
+                            "Pausado por input humano · Ctrl+Space inicia nueva orden · "
+                            "`qviendo resume` reanuda"
+                        )
+                        self.notice_text = hint
+                        self.notice_label.set_text("aviso: " + hint)
+                        self.panel_msg_label.set_text(hint)
+                        self._paused_hint_active = True
+                    elif self._paused_hint_active:
+                        self.notice_text = ""
+                        self.notice_label.set_text("")
+                        self.panel_msg_label.set_text("")
+                        self._paused_hint_active = False
                     self._update_voice_label()
                 if "say" in payload:
                     self.say_text = str(payload.get("say") or "")

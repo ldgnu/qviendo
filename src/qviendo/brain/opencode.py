@@ -143,6 +143,26 @@ def build_prompt_text(request: BrainRequest) -> str:
         except Exception:
             state_txt = str(state)
         parts.append("Estado resumido (JSON, solo datos): " + state_txt[:8000])
+    try:
+        from ..compositor import detect_compositor_name, shortcut_hints
+
+        focused_meta = state.get("focused_window") if isinstance(state.get("focused_window"), dict) else {}
+        comp = focused_meta.get("compositor") if isinstance(focused_meta.get("compositor"), str) else None
+        if not comp:
+            comp = detect_compositor_name()
+        hints = shortcut_hints(comp)
+        parts.append(
+            "Entorno/atajos reales del WM (datos de configuración local del usuario): "
+            + json.dumps(hints, ensure_ascii=False, sort_keys=True)
+            + ". IMPORTANTE: nunca emitas un modificador solo (Super/Ctrl/Alt/Shift) como press_key; "
+            "una tecla modificadora sola no hace nada. Para abrir aplicaciones usá la acción open_app "
+            "(no inventes atajos de lanzador si no se conocen)."
+        )
+    except Exception:
+        parts.append(
+            "IMPORTANTE: nunca emitas un modificador solo (Super/Ctrl/Alt/Shift) como press_key; "
+            "usá open_app para abrir aplicaciones."
+        )
     frame_info = state.get("frame") if isinstance(state.get("frame"), dict) else {}
     output_name = frame_info.get("output")
     output_rect = frame_info.get("output_rect")

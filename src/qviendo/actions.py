@@ -35,6 +35,7 @@ ACTION_TYPES = {
     "press_key",
     "wait",
     "annotate",
+    "open_app",
     "ask_confirm",
     "done",
 }
@@ -205,6 +206,25 @@ def _validate_press_key(keys: str, where: str, errors: list[str]) -> bool:
     return True
 
 
+def open_app_name_error(name: Any) -> str | None:
+    """Validate open_app name (1..100, no controls, paths, flags or shell)."""
+    if not isinstance(name, str):
+        return "name: must be a string"
+    if not name or len(name) > 100:
+        return "name: must be 1..100 chars"
+    if name != name.strip():
+        return "name: must not have leading/trailing whitespace"
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
+        return "name: contains control characters"
+    if name.startswith("-"):
+        return "name: must not start with '-'"
+    if "/" in name or "\\" in name:
+        return "name: paths are not allowed"
+    if any(ch in name for ch in ";|&$`<>"):
+        return "name: shell metacharacters are not allowed"
+    return None
+
+
 def _validate_single(action: Any, width: int, height: int, where: str, errors: list[str]) -> None:
     if not isinstance(action, dict):
         errors.append(f"{where}: action must be an object")
@@ -307,6 +327,12 @@ def _validate_single(action: Any, width: int, height: int, where: str, errors: l
             ttl = action["ttl_ms"]
             if not _is_int(ttl) or not (100 <= ttl <= 30000):
                 errors.append(f"{where}.ttl_ms: must be integer 100..30000")
+
+    elif atype == "open_app":
+        _check_keys(action, {"type", "name"}, where, errors)
+        err = open_app_name_error(action.get("name"))
+        if err:
+            errors.append(f"{where}.{err}")
 
     elif atype == "ask_confirm":
         _check_keys(action, {"type", "question", "reason", "proposed"}, where, errors)

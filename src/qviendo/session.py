@@ -909,6 +909,15 @@ class SessionController:
                 "label": (lab + ": " + str(action.get("keys", ""))[:50])[:80],
                 "ttl_ms": 5000,
             }
+        if atype == "open_app":
+            return {
+                "type": "annotate",
+                "shape": "text",
+                "x": 24,
+                "y": 96,
+                "label": (lab + ": " + str(action.get("name", ""))[:50])[:80],
+                "ttl_ms": 5000,
+            }
         return None
 
     def _handle_preview_actions(
@@ -967,6 +976,8 @@ class SessionController:
                 desc += f" {str(action.get('text', ''))[:20]!r}"
             elif atype == "press_key":
                 desc += f" {action.get('keys')}"
+            elif atype == "open_app":
+                desc += f" {action.get('name')}"
             summaries.append(f"{label} {desc}" + ("" if ann is None else ("" if sent else " (sin overlay)")))
             prev_type = atype
         summary_text = "; ".join(summaries)[:1200]
@@ -1155,8 +1166,13 @@ class SessionController:
         self._set_state(SessionState.EXECUTING)
         t0 = self.clock()
         try:
-            exec_action = self._scale_action_to_desktop(action, frame)
-            result = self.executor.execute_action(exec_action, abort_event=self._cancel_current)
+            if action.get("type") == "open_app":
+                from .local_actions import launch_app
+
+                result = launch_app(str(action.get("name", "")))
+            else:
+                exec_action = self._scale_action_to_desktop(action, frame)
+                result = self.executor.execute_action(exec_action, abort_event=self._cancel_current)
             ok = bool(result.get("ok", True)) if isinstance(result, dict) else True
             dur = int(max(0.0, self.clock() - t0) * 1000)
             self.actions_executed += 1

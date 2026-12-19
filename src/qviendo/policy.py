@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from .actions import normalize_key_chord
+from .actions import normalize_key_chord, open_app_name_error
 
 LEVELS = ("allow", "confirm", "deny")
 _RANK = {level: i for i, level in enumerate(LEVELS)}
@@ -152,6 +152,11 @@ def decide(action: dict, context: dict | None = None) -> Decision:
         return Decision("deny", ["app in denylist (sensitive)"], atype)
 
     if atype in ("wait", "annotate", "done"):
+        return Decision("allow", [], atype)
+
+    if atype == "open_app":
+        if open_app_name_error(action.get("name")):
+            return Decision("deny", ["invalid open_app name"], atype)
         return Decision("allow", [], atype)
 
     if atype == "ask_confirm":

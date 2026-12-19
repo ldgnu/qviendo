@@ -345,6 +345,22 @@ class Daemon:
         self._push_overlay_voice()
         return True
 
+    def _dismiss_paused_session_for_voice(self, timeout: float = 0.5) -> bool:
+        """Stop a PAUSED_HUMAN/PAUSED session so a new voice order can start."""
+        if self.status.state not in ("PAUSED_HUMAN", "PAUSED"):
+            return False
+        self._abort_session("voice_new_order")
+        deadline = time.monotonic() + max(0.05, float(timeout))
+        while time.monotonic() < deadline:
+            self._cleanup_finished_session()
+            with self._lock:
+                sess = self._session
+                t = self._session_thread
+            if sess is None or t is None or not t.is_alive():
+                break
+            time.sleep(0.02)
+        return True
+
     def _voice_toggle(self) -> dict:
         with self._voice_lock:
             job = self._voice_job
@@ -357,6 +373,9 @@ class Daemon:
                 # New PTT while a previous transcription is still running:
                 # invalidate old generation (non-blocking) and start fresh.
                 self._cancel_voice("new_toggle")
+        # PAUSED_HUMAN/PAUSED session: cancel old order and start new listen
+        if self.status.state in ("PAUSED_HUMAN", "PAUSED"):
+            self._dismiss_paused_session_for_voice()
         # reject while an action session is active
         self._cleanup_finished_session()
         with self._lock:

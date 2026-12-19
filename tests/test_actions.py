@@ -115,6 +115,32 @@ class TestActions(unittest.TestCase):
         with self.assertRaises(ActionValidationError):
             validate_action({"type": "drag", "from": [1, 1], "to": [2, 2], "button": "right"})
 
+    def test_open_app_validation_and_workspace_keys(self):
+        env = validate_envelope(
+            {
+                "protocol": 1,
+                "say": "abrir",
+                "actions": [{"type": "open_app", "name": "heroic"}],
+            }
+        )
+        self.assertEqual(env["actions"][0], {"type": "open_app", "name": "heroic"})
+        self.assertEqual(validate_action({"type": "open_app", "name": "Heroic Games Launcher"})["name"], "Heroic Games Launcher")
+        for bad in (
+            {"type": "open_app", "name": ""},
+            {"type": "open_app", "name": "x" * 101},
+            {"type": "open_app", "name": "-flag"},
+            {"type": "open_app", "name": "/usr/bin/heroic"},
+            {"type": "open_app", "name": "../heroic"},
+            {"type": "open_app", "name": "heroic; rm -rf /"},
+            {"type": "open_app", "name": "heroic\n"},
+            {"type": "open_app", "name": 123},
+            {"type": "open_app", "name": "heroic", "args": ["x"]},
+        ):
+            with self.assertRaises(ActionValidationError, msg=bad):
+                validate_action(bad)
+        for chord in ("Super+1", "Super+0", "Alt+1", "Super+Shift+Return"):
+            self.assertEqual(validate_action({"type": "press_key", "keys": chord})["keys"], chord)
+
     def test_key_alias_validation_accepts_kp_enter(self):
         self.assertEqual(validate_action({"type": "press_key", "keys": "KP_Enter"})["keys"], "KP_Enter")
         self.assertEqual(validate_action({"type": "press_key", "keys": "Control+W"})["keys"], "Control+W")
