@@ -224,6 +224,128 @@ def cmd_consent(args) -> int:
     return 0
 
 
+def cmd_transcribe(args) -> int:
+    from .stt import STTError, get_stt
+
+    from .stt.groq import MAX_AUDIO_BYTES
+
+    path = Path(args.file)
+    try:
+        if not path.is_file():
+            _print_json({"ok": False, "error": f"archivo WAV no existe: {path}"})
+            return 2
+        st_size = path.stat().st_size
+    except OSError as exc:
+        _print_json({"ok": False, "error": f"no se pudo leer WAV: {type(exc).__name__}"})
+        return 2
+    if st_size <= 0:
+        _print_json({"ok": False, "error": "archivo WAV vacío"})
+        return 2
+    if st_size > MAX_AUDIO_BYTES:
+        _print_json(
+            {
+                "ok": False,
+                "error": f"archivo WAV demasiado grande ({st_size} bytes; máx {MAX_AUDIO_BYTES})",
+            }
+        )
+        return 2
+    try:
+        wav_bytes = path.read_bytes()
+    except OSError as exc:
+        _print_json({"ok": False, "error": f"no se pudo leer WAV: {type(exc).__name__}"})
+        return 2
+    try:
+        stt = get_stt(getattr(args, "engine", None))
+        text = stt.transcribe(wav_bytes, language=getattr(args, "language", "es"))
+    except STTError as exc:
+        _print_json({"ok": False, "error": str(exc)})
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        _print_json({"ok": False, "error": f"STT error: {type(exc).__name__}"})
+        return 1
+    finally:
+        wav_bytes = b""
+    out = {
+        "ok": True,
+        "text": text,
+        "chars": len(text),
+        "engine": getattr(stt, "name", "groq"),
+        "model": getattr(stt, "model", None),
+        "latency_ms": getattr(stt, "last_latency_ms", None),
+    }
+    _print_json(out)
+    return 0
+
+
+def cmd_listen(args) -> int:
+    from .audio import AudioError, AudioRecorder
+    from .stt import STTError, get_stt
+
+    max_secs = min(20.0, max(0.1, float(args.max_secs)))
+    recorder = AudioRecorder(
+        max_seconds=max_secs,
+        no_voice_seconds=float(args.no_voice_secs) if args.no_voice_secs else None,
+        silence_seconds=float(args.silence_secs),
+    )
+    try:
+        recorder.start()
+    except AudioError as exc:
+        _print_json({"ok": False, "error": str(exc)})
+        return 1
+    try:
+        print("Escuchando… (Ctrl-C para cortar)", file=sys.stderr, flush=True)
+        try:
+            while not recorder.wait(0.1):
+                pass
+        except KeyboardInterrupt:
+            pass
+        wav = recorder.stop()
+    except AudioError as exc:
+        _print_json({"ok": False, "error": str(exc)})
+        return 1
+    import threading
+
+    cancel_event = threading.Event()
+    try:
+        stt = get_stt(getattr(args, "engine", None))
+        text = stt.transcribe(
+            wav, language=getattr(args, "language", "es"), cancel_event=cancel_event
+        )
+    except KeyboardInterrupt:
+        cancel_event.set()
+        wav = b""
+        _print_json({"ok": False, "error": "transcripción cancelada"})
+        return 130
+    except STTError as exc:
+        _print_json({"ok": False, "error": str(exc)})
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        _print_json({"ok": False, "error": f"STT error: {type(exc).__name__}"})
+        return 1
+    finally:
+        wav = b""
+    out = {"ok": True, "text": text, "chars": len(text)}
+    if args.run and text.strip():
+        try:
+            reply = request_daemon("do", instruction=text.strip(), timeout=5.0)
+            out["sent_do"] = bool(reply.get("ok"))
+            out["reply"] = reply
+            if not reply.get("ok"):
+                out["ok"] = False
+                out["error"] = reply.get("error", "do rejected")
+                _print_json(out)
+                return 1
+        except ControlUnavailable as exc:
+            out["ok"] = False
+            out["sent_do"] = False
+            out["error"] = str(exc)
+            out["hint"] = "daemon no activo; ejecutar `qviendo daemon --ensure`"
+            _print_json(out)
+            return 1
+    _print_json(out)
+    return 0 if out.get("ok") else 1
+
+
 def cmd_confirm(args) -> int:
     try:
         reply = request_daemon("confirm", decision=args.decision, timeout=3.0)
@@ -330,6 +452,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--x", type=float, default=40.0, help="coordenada X en píxeles de pantalla")
     sp.add_argument("--y", type=float, default=80.0, help="coordenada Y en píxeles de pantalla")
     sp.set_defaults(func=cmd_label)
+
+    sp = sub.add_parser("transcribe", help="transcribir un archivo WAV (STT Groq; no lo envía a acciones)")
+    sp.add_argument("file", help="archivo WAV 16 kHz mono")
+    sp.add_argument("--language", default="es", help="idioma ISO (default es)")
+    sp.add_argument("--engine", default=None, help="engine STT (default groq)")
+    sp.set_defaults(func=cmd_transcribe)
+
+    sp = sub.add_parser("listen", help="grabar del micrófono (RAM, auto-silencio/Ctrl-C) y transcribir")
+    sp.add_argument("--max-secs", type=float, default=20.0, help="duración máxima (máx 20 s)")
+    sp.add_argument("--no-voice-secs", type=float, default=5.0, help="abortar si no hay voz en N s (0=desactivar)")
+    sp.add_argument("--silence-secs", type=float, default=0.8, help="cortar tras N s de silencio luego de voz")
+    sp.add_argument("--language", default="es", help="idioma ISO (default es)")
+    sp.add_argument("--engine", default=None, help="engine STT (default groq)")
+    sp.add_argument("--run", action="store_true", help="mandar el transcript como instrucción `do` al daemon")
+    sp.set_defaults(func=cmd_listen)
 
     sp = sub.add_parser("open", help="abrir ruta/url/app con xdg-open (sin shell, sin modelo)")
     sp.add_argument("target", nargs="+", help="ruta, URL, alias files|downloads o app")

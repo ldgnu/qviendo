@@ -2,10 +2,11 @@
 
 Surfaces (all layer-shell OVERLAY layer, namespaced qviendo-*):
   * HUD (top-right, passthrough): session state, model ``say``, active model,
-    brief instruction/transcript and voice-listening stub.
+    brief instruction and live voice transcript (listening/transcribing).
   * Interactive panel (bottom-left, on-demand keyboard): text entry that sends
     ``do`` to the daemon control socket, Stop button (``stop``), status and
-    voice stub indicator.
+    real voice mode indicator; ``show_panel`` focuses the entry (Ctrl+Space in
+    text mode), ``hide_panel`` hides it again.
   * Confirmation modal (centered, blocking): question, reason, readable
     proposed action, Approve/Deny buttons and 30 s countdown (timeout = deny).
     The overlay only displays/returns the human decision; the controller never
@@ -326,6 +327,14 @@ class OverlayClient:
         """Hide HUD/panel/modal but keep TTL annotations visible."""
         return self._json_ok({"cmd": "hide_ui"}, timeout=timeout)
 
+    def show_panel(self, timeout: float | None = None) -> bool:
+        """Show the interactive text panel and focus its entry."""
+        return self._json_ok({"cmd": "show_panel"}, timeout=timeout)
+
+    def hide_panel(self, timeout: float | None = None) -> bool:
+        """Hide the interactive text panel (HUD stays visible)."""
+        return self._json_ok({"cmd": "hide_panel"}, timeout=timeout)
+
     def request_confirm(
         self,
         confirm_id: str,
@@ -428,6 +437,8 @@ class OverlayCommandServer(threading.Thread):
         on_annotate: Callable[[dict], bool] | None = None,
         on_clear: Callable[[], bool] | None = None,
         on_hide_ui: Callable[[], bool] | None = None,
+        on_show_panel: Callable[[], bool] | None = None,
+        on_hide_panel: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(name="qviendo-overlay-socket", daemon=True)
         self.socket_path = Path(socket_path)
@@ -440,6 +451,8 @@ class OverlayCommandServer(threading.Thread):
         self.on_annotate = on_annotate
         self.on_clear = on_clear
         self.on_hide_ui = on_hide_ui
+        self.on_show_panel = on_show_panel
+        self.on_hide_panel = on_hide_panel
         self._stop = threading.Event()
         self._sock: socket.socket | None = None
         self._workers: list[threading.Thread] = []
@@ -626,6 +639,14 @@ class OverlayCommandServer(threading.Thread):
             out["run_mode"] = self._clean_str(obj.get("run_mode"), 32)
         if "capture_mode" in obj:
             out["capture_mode"] = self._clean_str(obj.get("capture_mode"), 16)
+        if "mode" in obj:
+            out["mode"] = self._clean_str(obj.get("mode"), 16)
+        for key in ("listening", "transcribing"):
+            if key in obj:
+                if isinstance(obj.get(key), bool):
+                    out[key] = bool(obj.get(key))
+        if "transcript" in obj:
+            out["transcript"] = self._clean_str(obj.get("transcript"), 2000)
         for key in ("actions", "model_calls"):
             if key in obj:
                 v = obj.get(key)
@@ -742,6 +763,16 @@ class OverlayCommandServer(threading.Thread):
             if self.on_hide_ui is None:
                 return json.dumps({"reply": "error", "error": "hide_ui unsupported"})
             ok = bool(self.on_hide_ui())
+            return json.dumps({"reply": "ok" if ok else "error"})
+        if cmd == "show_panel":
+            if self.on_show_panel is None:
+                return json.dumps({"reply": "error", "error": "show_panel unsupported"})
+            ok = bool(self.on_show_panel())
+            return json.dumps({"reply": "ok" if ok else "error"})
+        if cmd == "hide_panel":
+            if self.on_hide_panel is None:
+                return json.dumps({"reply": "error", "error": "hide_panel unsupported"})
+            ok = bool(self.on_hide_panel())
             return json.dumps({"reply": "ok" if ok else "error"})
         if cmd == "ping":
             return "PONG"
@@ -985,6 +1016,7 @@ def run_overlay(
             self.notice_text = ""
             self.mode = "text"
             self.hidden = False
+            self.panel_open = True
             self._click_through_warned = False
             self._input_regions = {
                 "hud_empty": False,
@@ -1012,6 +1044,8 @@ def run_overlay(
             self._active_confirm: dict | None = None
             self._mode_display = {"text": "texto", "voice": "voz"}
             self._listening = False
+            self._transcribing = False
+            self.transcript_text = ""
             self._last_poll_error = None
             self._last_status_hash = None
 
@@ -1052,7 +1086,7 @@ def run_overlay(
             self.instruction_label.set_wrap(True)
             self.instruction_label.set_max_width_chars(48)
             self.instruction_label.set_xalign(0.0)
-            self.chip_label = Gtk.Label(label="modo: texto · voz: stub v2")
+            self.chip_label = Gtk.Label(label="modo: texto · voz: modo texto")
             self.chip_label.add_css_class("dim-label")
             self.notice_label = Gtk.Label(label="")
             self.notice_label.add_css_class("warning")
@@ -1099,7 +1133,7 @@ def run_overlay(
             panel_box.append(self.stop_button)
             panel_status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             self.panel_state_label = Gtk.Label(label="estado: IDLE")
-            self.voice_label = Gtk.Label(label="🎙 voz: stub v2 (no escucha)")
+            self.voice_label = Gtk.Label(label="🎙 voz: modo texto")
             self.voice_label.add_css_class("dim-label")
             self.panel_msg_label = Gtk.Label(label="")
             self.panel_msg_label.add_css_class("dim-label")
@@ -1366,19 +1400,46 @@ def run_overlay(
 
         def _set_panel_msg(self, msg: str) -> bool:
             self.panel_msg_label.set_text(msg)
-            self.chip_label.set_text(f"modo: {self._mode_display.get(self.mode, self.mode)} · voz: stub v2")
+            self._update_voice_label()
+            return False
+
+        def _apply_mode(self, mode: str) -> bool:
+            self.mode = mode if mode in ("text", "voice") else "text"
+            shown = self._mode_display.get(self.mode, self.mode)
+            self.mode_button.set_label(f"Modo: {shown}")
+            self._update_voice_label()
             return False
 
         def _on_mode(self, _button) -> None:
-            self.mode = "voice" if self.mode == "text" else "text"
-            shown = self._mode_display.get(self.mode, self.mode)
-            self.mode_button.set_label(f"Modo: {shown}")
-            self.chip_label.set_text(f"modo: {shown} · voz: stub v2")
-            self._update_voice_label()
+            def call():
+                from .control import ControlUnavailable, request_daemon
+
+                try:
+                    reply = request_daemon("hotkey", arg="mode", timeout=1.0)
+                    mode = reply.get("mode") if isinstance(reply, dict) else None
+                    if mode not in ("text", "voice"):
+                        mode = "voice" if self.mode == "text" else "text"
+                    GLib.idle_add(self._apply_mode, mode)
+                except ControlUnavailable:
+                    GLib.idle_add(
+                        self._apply_mode,
+                        "voice" if self.mode == "text" else "text",
+                    )
+
+            threading.Thread(target=call, name="qviendo-panel-mode", daemon=True).start()
 
         def _update_voice_label(self) -> None:
-            state = "escuchando (stub v2)" if self._listening else "stub v2 (no escucha)"
-            self.voice_label.set_text(f"🎙 voz: {state}")
+            shown = self._mode_display.get(self.mode, self.mode)
+            if self._transcribing:
+                vstate = "transcribiendo…"
+            elif self._listening:
+                vstate = "escuchando…"
+            elif self.mode == "voice":
+                vstate = "lista (Ctrl+Space)"
+            else:
+                vstate = "modo texto (Ctrl+Alt+d)"
+            self.voice_label.set_text(f"🎙 voz: {vstate}")
+            self.chip_label.set_text(f"modo: {shown} · voz: {vstate}")
 
         def _on_stop(self, _button) -> None:
             self.panel_msg_label.set_text("STOP…")
@@ -1416,6 +1477,18 @@ def run_overlay(
                 if "say" in payload:
                     self.say_text = str(payload.get("say") or "")
                     self.say_label.set_text(self.say_text[:300])
+                if "mode" in payload and payload.get("mode") in ("text", "voice"):
+                    self.mode = str(payload.get("mode"))
+                    shown = self._mode_display.get(self.mode, self.mode)
+                    self.mode_button.set_label(f"Modo: {shown}")
+                if "listening" in payload:
+                    self._listening = bool(payload.get("listening"))
+                if "transcribing" in payload:
+                    self._transcribing = bool(payload.get("transcribing"))
+                if "transcript" in payload:
+                    self.transcript_text = str(payload.get("transcript") or "")[:2000]
+                    if self.transcript_text:
+                        self.say_label.set_text(f"🎙 {self.transcript_text[:250]}")
                 if "active_model" in payload:
                     self.model_text = str(payload.get("active_model") or "")
                     self.model_label.set_text(f"modelo: {self.model_text or '—'}")
@@ -1424,6 +1497,7 @@ def run_overlay(
                     self.instruction_label.set_text(
                         f"instrucción: {self.instruction_text}" if self.instruction_text else ""
                     )
+                self._update_voice_label()
                 return False
 
             GLib.idle_add(apply)
@@ -1451,6 +1525,10 @@ def run_overlay(
                         fields = {
                             "state": snap.get("state") or "IDLE",
                             "active_model": snap.get("active_model"),
+                            "mode": snap.get("mode"),
+                            "listening": snap.get("listening"),
+                            "transcribing": snap.get("transcribing"),
+                            "transcript": snap.get("transcript"),
                         }
                         h = json.dumps(fields, sort_keys=True)
                         if h != self._last_status_hash:
@@ -1659,6 +1737,71 @@ def run_overlay(
                 return
             self._finalize_confirm(state, decision)
 
+        def show_panel(self) -> bool:
+            hold = threading.Event()
+            hold.ok = False  # type: ignore[attr-defined]
+
+            def finish() -> bool:
+                hold.ok = True  # type: ignore[attr-defined]
+                hold.set()
+                return False
+
+            def do_show_panel() -> bool:
+                try:
+                    self.hidden = False
+                    self.hud.set_visible(True)
+                    self.panel.set_visible(True)
+                    self.panel.present()
+                    self.panel_open = True
+                    try:
+                        self.entry.grab_focus()
+                    except Exception:
+                        pass
+                    self._schedule_input_regions()
+                    display = Gdk.Display.get_default()
+                    if display is not None and hasattr(display, "sync"):
+                        try:
+                            display.sync()
+                        except Exception:
+                            pass
+                    GLib.timeout_add(25, finish)
+                except Exception:
+                    hold.set()
+                return False
+
+            GLib.idle_add(do_show_panel)
+            hold.wait(timeout=0.5)
+            return bool(getattr(hold, "ok", False))
+
+        def hide_panel(self) -> bool:
+            hold = threading.Event()
+            hold.ok = False  # type: ignore[attr-defined]
+
+            def finish() -> bool:
+                hold.ok = True  # type: ignore[attr-defined]
+                hold.set()
+                return False
+
+            def do_hide_panel() -> bool:
+                try:
+                    self.panel.set_visible(False)
+                    self.panel_open = False
+                    self._schedule_input_regions()
+                    display = Gdk.Display.get_default()
+                    if display is not None and hasattr(display, "sync"):
+                        try:
+                            display.sync()
+                        except Exception:
+                            pass
+                    GLib.timeout_add(25, finish)
+                except Exception:
+                    hold.set()
+                return False
+
+            GLib.idle_add(do_hide_panel)
+            hold.wait(timeout=0.5)
+            return bool(getattr(hold, "ok", False))
+
         def hide_ui(self) -> bool:
             """Hide HUD/panel/modal but leave annotations until TTL expiry."""
             hold = threading.Event()
@@ -1674,6 +1817,7 @@ def run_overlay(
                     self.hud.set_visible(False)
                     self.panel.set_visible(False)
                     self.modal.set_visible(False)
+                    self.panel_open = False
                     if self.annotations_available and self.annotations.count() > 0:
                         self.annotation_window.set_visible(True)
                         self.annotation_window.present()
@@ -1710,6 +1854,7 @@ def run_overlay(
             def do_hide() -> bool:
                 try:
                     self.hidden = True
+                    self.panel_open = False
                     for w in self._all_windows():
                         w.set_visible(False)
                     display = Gdk.Display.get_default()
@@ -1743,6 +1888,7 @@ def run_overlay(
                     self.hidden = False
                     self.hud.set_visible(True)
                     self.panel.set_visible(True)
+                    self.panel_open = True
                     self.hud.present()
                     self.panel.present()
                     if self._active_confirm is not None:
@@ -1781,6 +1927,8 @@ def run_overlay(
                 "annotations": self.annotations.count(),
                 "confirm_active": self._active_confirm is not None,
                 "listening": self._listening,
+                "transcribing": self._transcribing,
+                "panel_open": bool(self.panel_open),
                 "input_regions": dict(self._input_regions),
             }
 
@@ -1804,6 +1952,8 @@ def run_overlay(
             on_annotate=ui.add_annotation,
             on_clear=ui.clear_annotations,
             on_hide_ui=ui.hide_ui,
+            on_show_panel=ui.show_panel,
+            on_hide_panel=ui.hide_panel,
         )
         server.prepare()
         server.start()

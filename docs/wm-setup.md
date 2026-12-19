@@ -125,6 +125,30 @@ bindsym Control+Alt+d exec --no-startup-id qviendo hotkey mode
   (x11grab) o `x11-misc/maim`, `gui-libs/gtk` (Gtk4 + GdkX11), `x11-misc/picom`
   (opcional). Input: CUL usa X11/xdotool; no se requiere `wtype` ni `grim`.
 
+## Voz en River/qwertywm (hotkeys aplicados)
+
+Hotkeys ya aplicados en `~/.config/qwertywm/qviendo.conf`:
+`Control+space` → `qviendo hotkey toggle`, `Control+Alt+d` → `qviendo hotkey mode`.
+
+- `Control+Alt+d`: alterna `text` ↔ `voice` (overlay muestra el modo; persiste en
+  `$XDG_STATE_HOME/qviendo/voice_mode.json`). El daemon auto-inicia el overlay
+  al arrancar (o si murió) y lo cierra al apagarse; `qviendo status` debe
+  mostrar `overlay: running`.
+- En modo texto `Control+space` muestra/enfoca el panel de texto del overlay
+  (`show_panel`); el segundo `Control+space` lo oculta (`hide_panel`).
+- En modo `voice`, `Control+space` inicia `pw-record` 16 kHz mono s16 a stdout
+  (RAM, overlay “Escuchando…”). Segundo `Control+space`, auto-silencio (0.8 s
+  tras voz) o tope 20 s cortan; transcribe con Groq `whisper-large-v3` y lanza
+  la instrucción `do` automáticamente mostrando el transcript en el HUD.
+- `qviendo stop`, doble Esc o SIGTERM cancelan grabación/transcripción y
+  terminan `pw-record`.
+- Key Groq: env `GROQ_API_KEY` o `~/.config/groq/api_key` (0600; nunca se
+  imprime ni loguea).
+- Pruebas manuales: `qviendo listen` (o `--run`), `qviendo transcribe archivo.wav`.
+- Estado issue #2: captura RAM+VAD/PTT, adapter Groq default + dormidos,
+  integración daemon/CLI/overlay y tests unitarios/integración listos;
+  pendiente benchmark formal de ≥40 frases y prueba manual de micrófono real.
+
 ## Overlay, captura e input en River
 
 - Captura por output enfocado: `qwertywmctl get state` informa

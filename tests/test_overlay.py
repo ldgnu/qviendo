@@ -254,6 +254,39 @@ class TestOverlayProtocol(unittest.TestCase):
         self.assertEqual(res5["label"], "gtk-x11")
         self.assertTrue(res5["force_gdk_x11"])
 
+    def test_show_panel_and_hide_panel_commands(self):
+        calls = []
+
+        class FakeClient(OverlayClient):
+            def __init__(self):
+                super().__init__("/nonexistent", timeout=0.1)
+
+            def _command(self, line, timeout=None):
+                calls.append(line)
+                return '{"reply":"ok"}'
+
+        c = FakeClient()
+        self.assertTrue(c.show_panel())
+        self.assertTrue(c.hide_panel())
+        self.assertIn('"show_panel"', calls[0])
+        self.assertIn('"hide_panel"', calls[1])
+        # server endpoints
+        events = {"show": 0, "hide": 0}
+        srv = OverlayCommandServer(
+            self.sock,
+            on_hide=lambda seq: True,
+            on_show=lambda: True,
+            on_show_panel=lambda: events.__setitem__("show", events["show"] + 1) or True,
+            on_hide_panel=lambda: events.__setitem__("hide", events["hide"] + 1) or True,
+        )
+        srv.prepare()
+        srv.start()
+        self.srv = srv
+        client = OverlayClient(self.sock, timeout=1.0)
+        self.assertTrue(client.show_panel())
+        self.assertTrue(client.hide_panel())
+        self.assertEqual(events, {"show": 1, "hide": 1})
+
     def test_hide_ui_command_keeps_annotations_endpoint(self):
         events = {"hide_ui": 0}
         srv = OverlayCommandServer(
@@ -268,6 +301,21 @@ class TestOverlayProtocol(unittest.TestCase):
         client = OverlayClient(self.sock, timeout=1.0)
         self.assertTrue(client.hide_ui())
         self.assertEqual(events["hide_ui"], 1)
+
+    def test_state_voice_fields_sanitized(self):
+        self._start_full(lambda *a: "approve")
+        client = OverlayClient(self.sock, timeout=1.0)
+        self.assertTrue(client.state(
+            state="LISTENING", mode="voice", listening=True,
+            transcribing=False, transcript="hola mundo",
+        ))
+        st = self.events["states"][-1]
+        self.assertEqual(st["mode"], "voice")
+        self.assertTrue(st["listening"])
+        self.assertFalse(st["transcribing"])
+        self.assertEqual(st["transcript"], "hola mundo")
+        self.assertTrue(client.state(transcript="x" * 3000))
+        self.assertEqual(len(self.events["states"][-1]["transcript"]), 2000)
 
     def test_confirm_request_approve_deny_and_payload(self):
         self._start_full(

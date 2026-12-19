@@ -35,6 +35,9 @@ class RuntimeStatus:
     actions: int = 0
     model_calls: int = 0
     human_input: str = "unknown"
+    listening: bool = False
+    transcribing: bool = False
+    transcript: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
