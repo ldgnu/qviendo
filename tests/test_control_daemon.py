@@ -97,8 +97,10 @@ class TestControlDaemon(unittest.TestCase):
         sock = Path(td.name) / "control.sock"
         created = []
 
-        def factory(instruction, daemon):
+        def factory(instruction, daemon, **kwargs):
             sess = FakeSession(instruction, daemon, mode=mode)
+            sess.run_mode = kwargs.get("mode", "drive")
+            sess.capture_mode = kwargs.get("capture_mode", "output")
             created.append(sess)
             return sess
 
@@ -173,6 +175,33 @@ class TestControlDaemon(unittest.TestCase):
             self.assertEqual(hk["mode"], "voice")
             bad = request_daemon("nope", sock_path=sock)
             self.assertFalse(bad["ok"])
+        finally:
+            cleanup()
+
+    def test_mode_and_private_flags_propagate_via_socket(self):
+        daemon, sock, created, cleanup = self._start_daemon(mode="done_fast")
+        try:
+            with mock.patch.dict(os.environ, {"QVIENDO_CONTROL_SOCK": str(sock)}):
+                import io
+                from contextlib import redirect_stdout
+
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = cli.main(["do", "planear", "--dry-run", "--private"])
+                self.assertEqual(rc, 0)
+                out = json.loads(buf.getvalue())
+                self.assertTrue(out["ok"])
+                self.assertEqual(created[0].run_mode, "dry-run")
+                self.assertEqual(created[0].capture_mode, "window")
+                st = request_daemon("status", sock_path=sock)
+                self.assertEqual(st.get("run_mode"), "dry-run")
+                self.assertEqual(st.get("capture_mode"), "window")
+                bad = request_daemon("do", sock_path=sock, instruction="x", mode="bogus")
+                self.assertFalse(bad["ok"])
+                self.assertIn("mode", bad["error"])
+                bad2 = request_daemon("do", sock_path=sock, instruction="x", capture_mode="bogus")
+                self.assertFalse(bad2["ok"])
+                self.assertIn("capture_mode", bad2["error"])
         finally:
             cleanup()
 

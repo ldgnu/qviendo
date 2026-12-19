@@ -8,7 +8,12 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .config import overlay_socket_path
+from .config import (
+    PRIMARY_MODEL,
+    PRIMARY_PROVIDER,
+    default_capture_mode,
+    overlay_socket_path,
+)
 from .control import ControlUnavailable, request_daemon
 from .doctor import run_doctor
 
@@ -72,8 +77,18 @@ def cmd_do(args) -> int:
     if not instruction:
         _print_json({"ok": False, "error": "instrucción vacía"})
         return 2
+    mode = "dry-run" if getattr(args, "dry_run", False) else "guide" if getattr(args, "guide", False) else "drive"
+    capture_mode = getattr(args, "capture_mode", None) or (
+        "window" if getattr(args, "private", False) else default_capture_mode()
+    )
     try:
-        reply = request_daemon("do", instruction=instruction, timeout=5.0)
+        reply = request_daemon(
+            "do",
+            instruction=instruction,
+            mode=mode,
+            capture_mode=capture_mode,
+            timeout=5.0,
+        )
     except ControlUnavailable as exc:
         _print_json(
             {
@@ -102,6 +117,110 @@ def cmd_do(args) -> int:
         if st.get("state") in terminal:
             break
     _print_json({"ok": True, "reply": last})
+    return 0
+
+
+def cmd_label(args) -> int:
+    import math
+
+    from .overlay import OverlayClient
+
+    text = " ".join(args.text).strip()
+    if not text:
+        _print_json({"ok": False, "error": "texto vacío para label"})
+        return 2
+    if len(text) > 500:
+        _print_json({"ok": False, "error": "texto demasiado largo (máx 500 chars)"})
+        return 2
+    ttl = int(args.ttl_ms)
+    if not (100 <= ttl <= 30000):
+        _print_json({"ok": False, "error": "ttl_ms debe estar en 100..30000"})
+        return 2
+    try:
+        x = float(args.x)
+        y = float(args.y)
+    except (TypeError, ValueError):
+        _print_json({"ok": False, "error": "x/y deben ser números finitos"})
+        return 2
+    if not (math.isfinite(x) and math.isfinite(y)) or abs(x) > 100000 or abs(y) > 100000:
+        _print_json({"ok": False, "error": "x/y deben ser finitos y estar en -100000..100000"})
+        return 2
+    client = OverlayClient(overlay_socket_path(), timeout=0.8)
+    if not client.ping(timeout=0.3):
+        _print_json(
+            {
+                "ok": False,
+                "error": "overlay no está corriendo",
+                "hint": "iniciar `qviendo overlay` o verificar `qviendo overlay --check`",
+            }
+        )
+        return 1
+    sent = client.annotate(
+        {
+            "type": "annotate",
+            "shape": "text",
+            "x": x,
+            "y": y,
+            "label": text[:80],
+            "ttl_ms": ttl,
+        },
+        frame_width=None,
+        frame_height=None,
+        timeout=0.8,
+    )
+    if not sent:
+        _print_json(
+            {
+                "ok": False,
+                "sent": False,
+                "ttl_ms": ttl,
+                "error": "el overlay rechazó la anotación",
+                "hint": "verificar que el overlay esté activo y acepte anotaciones",
+            }
+        )
+        return 1
+    _print_json({"ok": True, "sent": True, "ttl_ms": ttl, "label_len": min(len(text), 80)})
+    return 0
+
+
+def cmd_open(args) -> int:
+    from .local_actions import LocalActionError, open_target
+
+    raw = " ".join(args.target).strip()
+    try:
+        result = open_target(raw)
+    except LocalActionError as exc:
+        _print_json({"ok": False, "error": str(exc)})
+        return 2
+    _print_json(result)
+    return 0 if result.get("ok") else 1
+
+
+def cmd_consent(args) -> int:
+    from .userconfig import consent_path, read_consent, write_consent
+
+    if getattr(args, "accept", False):
+        info = write_consent(PRIMARY_MODEL, PRIMARY_PROVIDER, explicit_flag=True)
+        _print_json({"ok": True, "written": True, "consent": info})
+        return 0
+    preview = {
+        "accepted": True,
+        "model": PRIMARY_MODEL,
+        "provider": PRIMARY_PROVIDER,
+        "frames_leave_device": True,
+        "private_capture_option": "--private / capture_mode=window",
+        "path": str(consent_path()),
+        "existing": read_consent(),
+    }
+    _print_json(
+        {
+            "ok": True,
+            "written": False,
+            "requires_flag": "--accept",
+            "would_write": preview,
+            "hint": "ejecutar `qviendo consent --accept` para escribir ~/.config/qviendo/consent.json",
+        }
+    )
     return 0
 
 
@@ -149,14 +268,15 @@ def cmd_daemon(args) -> int:
 def cmd_overlay(args) -> int:
     from .overlay import OverlayUnavailable, check_overlay, run_overlay
 
+    backend = getattr(args, "backend", None)
     if args.check:
-        info = check_overlay()
+        info = check_overlay(backend=backend)
         info["socket"] = str(Path(args.socket) if args.socket else overlay_socket_path())
         info["dev_fallback_available"] = bool(info["gtk4"]["available"])
         _print_json(info)
         return 0 if info["ready"] else 1
     try:
-        return run_overlay(dev=bool(args.dev), socket_path=args.socket)
+        return run_overlay(dev=bool(args.dev), socket_path=args.socket, backend=backend)
     except OverlayUnavailable as exc:
         _print_json({"ok": False, "error": str(exc), "dev_fallback_hint": "probar `qviendo overlay --check` o `qviendo overlay --dev`"})
         return 2
@@ -180,7 +300,44 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("instruction", nargs="+", help="instrucción de texto")
     sp.add_argument("--wait", action="store_true", help="esperar a que la sesión termine y reportar estado final")
     sp.add_argument("--wait-timeout", type=float, default=660.0, help="timeout de --wait en segundos")
+    mode_group = sp.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="sólo mira/planea: una consulta al brain, valida+policy, anota en overlay, NO ejecuta ni confirma",
+    )
+    mode_group.add_argument(
+        "--guide",
+        action="store_true",
+        help="como --dry-run pero explicando/guía paso a paso; nunca ejecuta acciones",
+    )
+    sp.add_argument(
+        "--private",
+        action="store_true",
+        help="capturar sólo la ventana enfocada (capture_mode=window) en vez del output completo",
+    )
+    sp.add_argument(
+        "--capture-mode",
+        choices=["output", "window"],
+        default=None,
+        help="modo de captura explícito (output=output enfocado; window=sólo ventana enfocada)",
+    )
     sp.set_defaults(func=cmd_do)
+
+    sp = sub.add_parser("label", help="mostrar una anotación de texto en el overlay (sin daemon/brain/captura)")
+    sp.add_argument("text", nargs="+", help="texto a mostrar (máx 80 chars visibles)")
+    sp.add_argument("--ttl-ms", type=int, default=5000, help="duración de la anotación (100..30000 ms, default 5000)")
+    sp.add_argument("--x", type=float, default=40.0, help="coordenada X en píxeles de pantalla")
+    sp.add_argument("--y", type=float, default=80.0, help="coordenada Y en píxeles de pantalla")
+    sp.set_defaults(func=cmd_label)
+
+    sp = sub.add_parser("open", help="abrir ruta/url/app con xdg-open (sin shell, sin modelo)")
+    sp.add_argument("target", nargs="+", help="ruta, URL, alias files|downloads o app")
+    sp.set_defaults(func=cmd_open)
+
+    sp = sub.add_parser("consent", help="registrar consentimiento informativo en ~/.config/qviendo/consent.json")
+    sp.add_argument("--accept", action="store_true", help="confirmar y escribir consent.json (sin flag sólo muestra qué se guardaría)")
+    sp.set_defaults(func=cmd_consent)
 
     sp = sub.add_parser("confirm", help="responder confirmación pendiente (approve|deny)")
     sp.add_argument("decision", choices=["approve", "deny"])
@@ -208,6 +365,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("overlay", help="overlay GTK4 + gtk4-layer-shell (skeleton)")
     sp.add_argument("--check", action="store_true", help="reporta si GTK4/Gtk4LayerShell están disponibles")
     sp.add_argument("--dev", action="store_true", help="fallback GTK4 sin layer-shell SOLO para desarrollo")
+    sp.add_argument(
+        "--backend",
+        choices=["layer-shell", "gtk-x11"],
+        default=None,
+        help="backend de ventanas explícito (auto: Wayland=layer-shell, X11/i3=gtk-x11)",
+    )
     sp.add_argument("--socket", default=None, help="socket Unix alternativo para overlay.sock")
     sp.set_defaults(func=cmd_overlay)
 

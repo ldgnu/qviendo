@@ -1,4 +1,4 @@
-# Plan v1 — `qviendo` (`qviendo`): escritorio operado por IA al estilo Skydive (Linux / Gentoo / Sway)
+# Plan v1 — `qviendo` (`qviendo`): escritorio operado por IA al estilo Skydive (Linux / Gentoo / River+qwertywm, Sway, i3/X11)
 
 - Fecha: 2026-12-14
 - Estado: **propuesta v1 para revisión humana / judge**. No hay código de app ni cambios de sistema aplicados.
@@ -296,7 +296,7 @@ ls -l /dev/uinput    # esperado: crw-rw---- root qviendo
 ```
 Cerrar sesión y volver a entrar por los grupos. `qviendo doctor` verifica apertura de `/dev/uinput` y lectura de `/dev/input/event*`; si no hay permiso de evdev, **la pausa por input humano queda bloqueada** y no se habilita el loop por defecto (solo modo test explícito).
 
-### 9.4 River/qwertywm (WM actual) y Sway (alternativo)
+### 9.4 River/qwertywm (WM actual), Sway e i3/X11 (alternativos)
 
 **Actual: River 0.5.2 + qwertywm** (`/usr/local/bin/qwertywmctl`, wrapper de weirctl; `riverctl` no está instalado). `~/.config/qwertywm/config` es un shell script sourceado por `~/.config/river/init`. Backup de `~/.config/qwertywm/config`, agregar `. ~/.config/qwertywm/qviendo.conf` y recargar con `qwertywmctl reload-config`. `contrib/qwertywm/qviendo.conf`:
 
@@ -309,7 +309,7 @@ qwertywmctl bind Control+Alt+d spawn qviendo hotkey mode
 - Contexto de ventana: `qwertywmctl get state` (JSON con `focused_window`/`windows`, `outputs` con `usable`) vía `compositor.py`; fallback CUL `focused_window` (wlr-foreign-toplevel) y `swaymsg -t get_tree` para Sway. `doctor` reporta `compositor` detectado (`qwertywm`/`river`/`sway`/`desconocido`).
 - Overlay tier 1 (`Gtk4LayerShell`) y `grim` funcionan en River; el modal del smoke recibe `y`/`n` con `wtype` (verificado) y CUL/uinput queda como alternativa.
 
-**Alternativo: Sway**. Backup de `~/.config/sway/config` y agregar `include ~/.config/sway/qviendo.conf`. `contrib/sway/qviendo.conf`:
+**Alternativo: Sway (Wayland)**. Backup de `~/.config/sway/config` y agregar `include ~/.config/sway/qviendo.conf`; recargar con `swaymsg reload`. Contexto `swaymsg -t get_tree`, captura `grim -o <output>`, overlay `Gtk4LayerShell`, input CUL/wtype. `contrib/sway/qviendo.conf`:
 
 ```
 exec_always --no-startup-id qviendo daemon --ensure
@@ -318,6 +318,14 @@ bindsym Control+Alt+d exec --no-startup-id qviendo hotkey mode
 ```
 - No se usa `Mod4+d` (launcher) ni `Control+d` (EOF en terminales). Hotkeys configurables.
 - Doble Esc no se bindea en el WM (rompería apps): lo detecta `human_input.py` por evdev.
+
+**Alternativo: i3 (X11)**. Backup de `~/.config/i3/config`, agregar `include ~/.config/i3/qviendo.conf` y recargar con `i3-msg reload`. Contexto `i3-msg -t get_tree` + `i3-msg -t get_outputs` (app_id desde `window_properties.class` lowercase; geometría `rect` global + `window_rect` relativo), captura X11 con `maim` o `ffmpeg x11grab` (sin exigir `grim`/`wtype`/`Gtk4LayerShell`), overlay `gtk-x11` sin decoración (títulos `qviendo-overlay-*`), anotaciones sólo con compositor (`picom` opcional; si no `annotations_available:false`), input CUL/xdotool. `doctor` detecta sesión X11 y adapta requisitos. `contrib/i3/qviendo.conf`:
+```i3config
+exec --no-startup-id sh -c 'command -v qviendo >/dev/null 2>&1 && qviendo daemon --ensure >/dev/null 2>&1 &'
+bindsym Control+space exec --no-startup-id qviendo hotkey toggle
+bindsym Control+Alt+d exec --no-startup-id qviendo hotkey mode
+# opcional: for_window [title="^qviendo-overlay"] floating enable, border none
+```
 - El daemon vive en la sesión del usuario (sin systemd user). Supervisión opcional con `supervise-daemon` de OpenRC (sin servicio root), o `qviendo daemon --ensure` + `qviendo status`. No se instala `/etc/init.d/qviendo` salvo pedido.
 
 ### 9.5 Audio, Python y opencode

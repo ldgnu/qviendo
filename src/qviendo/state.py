@@ -23,6 +23,8 @@ class SessionState(str, Enum):
 class RuntimeStatus:
     state: str = SessionState.IDLE.value
     mode: str = "text"  # canonical: "text" | "voice"
+    run_mode: str = "drive"  # drive | dry-run | guide
+    capture_mode: str = "output"  # output | window
     overlay: str = "unknown"
     pid: int | None = None
     updated_at: float = field(default_factory=time)

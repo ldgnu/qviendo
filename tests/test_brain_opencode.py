@@ -127,6 +127,20 @@ class TestBrainAdapter(unittest.TestCase):
         text2 = build_prompt_text(fallback)
         self.assertIn("frame completo del escritorio 3000x1920", text2)
 
+    def test_prompt_window_capture_mode_and_app_note(self):
+        r = req("click")
+        r.state["frame"] = {
+            "frame_w": 1280, "frame_h": 720, "orig_w": 1920, "orig_h": 1080,
+            "output": "DP-3", "output_rect": {"x": 1920, "y": 0, "width": 1920, "height": 1080},
+            "capture_mode": "window",
+        }
+        r.state["app_note"] = "NOTA_LOCAL_APP"
+        text = build_prompt_text(r)
+        self.assertIn("VENTANA enfocada", text)
+        self.assertIn("capture_mode=window", text)
+        self.assertIn("Nota local del usuario para esta app", text)
+        self.assertIn("NOTA_LOCAL_APP", text)
+
     def test_strict_json_parse(self):
         ok = parse_strict_json_envelope(json.dumps(VALID), 640, 360)
         self.assertEqual(ok["actions"][0]["button"], "left")

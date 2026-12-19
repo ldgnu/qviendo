@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import (
+    CAPTURE_MODES,
+    SESSION_MODES,
     control_socket_path,
     ensure_runtime_dir,
     overlay_socket_path,
@@ -124,6 +126,8 @@ class Daemon:
             reason=info.get("reason"),
             actions=int(info.get("actions", 0) or 0),
             model_calls=int(info.get("model_calls", 0) or 0),
+            run_mode=info.get("run_mode") or self.status.run_mode,
+            capture_mode=info.get("capture_mode") or self.status.capture_mode,
         )
 
     def _status_snapshot(self) -> dict:
@@ -225,7 +229,9 @@ class Daemon:
                 pending.event.set()
 
     # --- default session wiring ---
-    def _default_session(self, instruction: str):
+    def _default_session(
+        self, instruction: str, mode: str = "drive", capture_mode: str = "output"
+    ):
         from .brain.opencode import OpenCodeBrain
         from .executor import CulExecutor
         from .overlay import OverlayClient
@@ -244,6 +250,8 @@ class Daemon:
             logger=SessionLog(),
             limits=limits,
             on_state=self._on_session_state,
+            mode=mode,
+            capture_mode=capture_mode,
         )
 
     # --- human input monitor ---
@@ -418,7 +426,13 @@ class Daemon:
                 self._session = None
                 self._session_thread = None
 
-    def _start_session(self, instruction: str) -> dict:
+    def _start_session(
+        self, instruction: str, mode: str = "drive", capture_mode: str = "output"
+    ) -> dict:
+        if mode not in SESSION_MODES:
+            return {"ok": False, "error": f"invalid mode {mode!r} (drive|dry-run|guide)"}
+        if capture_mode not in CAPTURE_MODES:
+            return {"ok": False, "error": f"invalid capture_mode {capture_mode!r} (output|window)"}
         self._cleanup_finished_session()
         with self._lock:
             sess = self._session
@@ -434,13 +448,29 @@ class Daemon:
             }
         try:
             if self.session_factory is not None:
-                sess = self.session_factory(instruction, self)
+                try:
+                    sess = self.session_factory(
+                        instruction, self, mode=mode, capture_mode=capture_mode
+                    )
+                except TypeError:
+                    sess = self.session_factory(instruction, self)
             else:
-                sess = self._default_session(instruction)
+                sess = self._default_session(
+                    instruction, mode=mode, capture_mode=capture_mode
+                )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"cannot create session: {type(exc).__name__}: {str(exc)[:200]}"}
         sid = getattr(sess, "session_id", None)
-        self._update_status(state="STARTING", session_id=sid, reason=None, last_error=None, actions=0, model_calls=0)
+        self._update_status(
+            state="STARTING",
+            session_id=sid,
+            reason=None,
+            last_error=None,
+            actions=0,
+            model_calls=0,
+            run_mode=mode,
+            capture_mode=capture_mode,
+        )
         t = threading.Thread(target=self._run_session_thread, args=(sess,), name="qviendo-session", daemon=True)
         with self._lock:
             self._session = sess
@@ -483,8 +513,30 @@ class Daemon:
                     "human_input": self.status.human_input,
                     "human_input_reason": self._human_input_reason,
                 }
-            reply = self._start_session(instruction.strip())
+            mode = req.get("mode", "drive")
+            if mode is None:
+                mode = "drive"
+            capture_mode = req.get("capture_mode", "output")
+            if capture_mode is None:
+                capture_mode = "output"
+            if not isinstance(mode, str) or mode not in SESSION_MODES:
+                return {
+                    "ok": False,
+                    "daemon": "running",
+                    "error": f"mode must be one of {'|'.join(SESSION_MODES)}",
+                }
+            if not isinstance(capture_mode, str) or capture_mode not in CAPTURE_MODES:
+                return {
+                    "ok": False,
+                    "daemon": "running",
+                    "error": f"capture_mode must be one of {'|'.join(CAPTURE_MODES)}",
+                }
+            reply = self._start_session(
+                instruction.strip(), mode=mode, capture_mode=capture_mode
+            )
             reply.setdefault("daemon", "running")
+            reply.setdefault("mode", mode)
+            reply.setdefault("capture_mode", capture_mode)
             return reply
         if cmd == "stop":
             stopped = self._abort_session("control_stop")

@@ -3,9 +3,16 @@
 Sources, in priority order:
   1. ``qwertywmctl get state`` (qwertywm / River 0.5.2): JSON with focused
      window, outputs, workspaces and window geometry.
-  2. ``swaymsg -t get_tree`` (Sway compatibility).
-  3. ``computer-use-linux`` MCP ``focused_window`` (wlr-foreign-toplevel):
+  2. ``i3-msg -t get_tree`` + ``i3-msg -t get_outputs`` (i3 / X11).
+  3. ``swaymsg -t get_tree`` (Sway / Wayland).
+  4. ``computer-use-linux`` MCP ``focused_window`` (wlr-foreign-toplevel):
      window app_id/title only, no geometry/output.
+
+i3 geometry note: ``rect`` is the container's global rect; ``window_rect`` is
+the client window rect relative to ``rect`` (border/decoration offset). Global
+client geometry is ``x = rect.x + window_rect.x, y = rect.y + window_rect.y,
+width = window_rect.width, height = window_rect.height`` (falls back to rect
+when window_rect is missing/invalid). sway uses the same i3 IPC tree schema.
 
 No source is required at import time; ``probe()`` always returns a report with
 the detected compositor (``qwertywm`` / ``river`` / ``sway`` / ``desconocido``)
@@ -23,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 QVERTYWMCONTROL = "qwertywmctl"
+I3MSG = "i3-msg"
 SWAYMSG = "swaymsg"
 
 
@@ -85,6 +93,104 @@ def _geometry(source: dict) -> dict:
     }
 
 
+def _node_geometry(node: dict) -> dict:
+    """Global client geometry from an i3/sway IPC node.
+
+    i3 semantics: ``rect`` global container rect; ``window_rect`` relative to
+    the container's rect. Result: x=rect.x+window_rect.x, y=rect.y+window_rect.y,
+    width=window_rect.width, height=window_rect.height; fallback to rect.
+    """
+    rect = _sanitize_rect(node.get("rect"))
+    wr = _sanitize_rect(node.get("window_rect"))
+    rect_ok = all(_is_num(rect.get(k)) for k in ("x", "y", "width", "height"))
+    wr_ok = all(_is_num(wr.get(k)) for k in ("x", "y", "width", "height"))
+    if rect_ok and wr_ok and wr["width"] > 0 and wr["height"] > 0:
+        x = rect["x"] + wr["x"]
+        y = rect["y"] + wr["y"]
+        w = wr["width"]
+        h = wr["height"]
+    elif rect_ok:
+        x, y, w, h = rect["x"], rect["y"], rect["width"], rect["height"]
+    elif wr_ok:
+        x, y, w, h = wr["x"], wr["y"], wr["width"], wr["height"]
+    else:
+        x = y = w = h = None
+    return {
+        "x": x,
+        "y": y,
+        "width": w,
+        "height": h,
+        "actual_width": w,
+        "actual_height": h,
+    }
+
+
+def _node_app_id(node: dict) -> str | None:
+    app = _text(node.get("app_id"))
+    if app:
+        return app
+    props = node.get("window_properties")
+    if isinstance(props, dict):
+        cls = _text(props.get("class"))
+        if cls:
+            return cls.lower()
+        inst = _text(props.get("instance"))
+        if inst:
+            return inst.lower()
+    return None
+
+
+def _node_title(node: dict) -> str | None:
+    title = _text(node.get("name"))
+    if title:
+        return title
+    props = node.get("window_properties")
+    if isinstance(props, dict):
+        return _text(props.get("title"))
+    return None
+
+
+def _output_rect_of(output: dict | None) -> dict | None:
+    if not isinstance(output, dict):
+        return None
+    if not all(_is_num(output.get(k)) for k in ("x", "y", "width", "height")):
+        return None
+    return {
+        "x": output["x"],
+        "y": output["y"],
+        "width": output["width"],
+        "height": output["height"],
+    }
+
+
+def _parse_i3_outputs(outputs_payload: Any) -> list[dict]:
+    items = outputs_payload if isinstance(outputs_payload, list) else []
+    out: list[dict] = []
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        name = _text(raw.get("name"))
+        if not name:
+            continue
+        rect = _sanitize_rect(raw.get("rect"))
+        x, y, w, h = rect.get("x"), rect.get("y"), rect.get("width"), rect.get("height")
+        out.append(
+            {
+                "name": name,
+                "x": x,
+                "y": y,
+                "width": w,
+                "height": h,
+                "workspace": None,
+                "focused": False,
+                "active": raw.get("active") is True,
+                "primary": raw.get("primary") is True,
+                "usable": {"x": x, "y": y, "width": w, "height": h},
+            }
+        )
+    return out
+
+
 def _detect_river() -> bool:
     for key in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"):
         if "river" in str(os.environ.get(key, "")).lower():
@@ -113,6 +219,10 @@ def detect_compositor_name() -> str:
             return "river"
         if "sway" in value:
             return "sway"
+        if "i3" in value:
+            return "i3"
+    if os.environ.get("I3SOCK") and shutil.which(I3MSG):
+        return "i3"
     if _detect_river():
         return "river"
     if shutil.which(QVERTYWMCONTROL):
@@ -239,6 +349,7 @@ def parse_qwertywm_state(state: Any) -> dict | None:
         "focused_output": focused_output.get("name") if focused_output else None,
         "output": window_output,
         "window_output": window_output,
+        "output_rect": _output_rect_of(window_output),
         "outputs": outputs,
     }
     if focused is not None:
@@ -260,19 +371,18 @@ def parse_qwertywm_state(state: Any) -> dict | None:
     return ctx
 
 
-def parse_sway_tree(tree: Any) -> dict | None:
-    """Convert ``swaymsg -t get_tree`` JSON to the same context shape."""
-    if not isinstance(tree, dict) or not isinstance(tree.get("type"), str):
-        return None
-    found: dict | None = None
-    focused_workspace: Any = None
+def _walk_i3_sway_tree(tree: dict) -> dict:
+    """Shared tolerant walker for i3/sway IPC trees."""
     outputs: list[dict] = []
+    candidates: list[dict] = []
+    focused_workspace: Any = None
 
-    def walk(node: Any, output: str | None = None, depth: int = 0) -> None:
-        nonlocal found, focused_workspace
+    def walk(node: Any, output: str | None, workspace: Any, depth: int = 0) -> None:
+        nonlocal focused_workspace
         if not isinstance(node, dict) or depth > 512:
             return
-        if node.get("type") == "output":
+        ntype = node.get("type")
+        if ntype == "output":
             name = _text(node.get("name"))
             if name:
                 output = name
@@ -289,40 +399,141 @@ def parse_sway_tree(tree: Any) -> dict | None:
                     "usable": dict(rect),
                 }
             )
-        if node.get("type") == "workspace" and node.get("focused") is True:
-            focused_workspace = _text(node.get("name"))
-        if found is None and node.get("focused") is True and node.get("type") in ("con", "floating_con"):
-            rect = _sanitize_rect(node.get("rect"))
-            fs_raw = node.get("fullscreen_mode")
-            fullscreen = fs_raw is True or (_is_num(fs_raw) and fs_raw != 0)
-            found = {
-                "app_id": _text(node.get("app_id")),
-                "window_title": _text(node.get("name")),
-                "window_id": _num(node.get("id")),
-                "workspace": focused_workspace,
-                "monitor": output,
-                "geometry": {
-                    "x": rect.get("x"),
-                    "y": rect.get("y"),
-                    "width": rect.get("width"),
-                    "height": rect.get("height"),
-                    "actual_width": rect.get("width"),
-                    "actual_height": rect.get("height"),
-                },
-                "floating": node.get("type") == "floating_con",
-                "fullscreen": fullscreen,
-                "in_terminal": False,
-            }
-            return
-        children: list = []
+        if ntype == "workspace":
+            workspace = _text(node.get("name"))
+            if node.get("focused") is True:
+                focused_workspace = workspace
+        children_raw: list = []
         for key in ("nodes", "floating_nodes"):
             raw = node.get(key)
             if isinstance(raw, list):
-                children.extend(child for child in raw if isinstance(child, dict))
-        for child in children:
-            walk(child, output, depth + 1)
+                children_raw.extend(child for child in raw if isinstance(child, dict))
+        if ntype in ("con", "floating_con") and (node.get("window") is not None or not children_raw):
+            geom = _node_geometry(node)
+            wid = _num(node.get("window"))
+            if wid is None:
+                wid = _num(node.get("id"))
+            fs_raw = node.get("fullscreen_mode")
+            fullscreen = fs_raw is True or (_is_num(fs_raw) and fs_raw != 0)
+            candidates.append(
+                {
+                    "id": _num(node.get("id")),
+                    "focused": node.get("focused") is True,
+                    "data": {
+                        "app_id": _node_app_id(node),
+                        "window_title": _node_title(node),
+                        "window_id": wid,
+                        "workspace": workspace,
+                        "monitor": output,
+                        "geometry": geom,
+                        "floating": ntype == "floating_con"
+                        or node.get("floating") is True,
+                        "fullscreen": fullscreen,
+                        "visible": True,
+                        "in_terminal": False,
+                        "_raw": node,
+                    },
+                }
+            )
+        for child in children_raw:
+            walk(child, output, workspace, depth + 1)
 
-    walk(tree)
+    walk(tree, None, None)
+    focus_ids = [i for i in _as_list(tree.get("focus")) if _is_num(i)]
+    selected = None
+    focused_candidates = [c for c in candidates if c["focused"]]
+    if focused_candidates:
+        with_win = [c for c in focused_candidates if c["data"]["window_id"] is not None]
+        selected = (with_win or focused_candidates)[-1]
+    elif focus_ids:
+        wanted = set(focus_ids)
+        focused_by_focus = [c for c in candidates if c["id"] in wanted]
+        if focused_by_focus:
+            selected = focused_by_focus[-1]
+    elif candidates:
+        selected = None
+    return {
+        "outputs": outputs,
+        "selected": selected,
+        "focused_workspace": focused_workspace,
+    }
+
+
+def parse_i3_tree(tree: Any, outputs_payload: Any = None) -> dict | None:
+    """Convert ``i3-msg -t get_tree`` (+ get_outputs) JSON to context dict."""
+    if not isinstance(tree, dict) or not isinstance(tree.get("type"), str):
+        return None
+    walked = _walk_i3_sway_tree(tree)
+    outputs = _parse_i3_outputs(outputs_payload)
+    if not outputs:
+        outputs = walked["outputs"]
+    selected_data = walked["selected"]["data"] if walked["selected"] else None
+    focused_workspace = walked["focused_workspace"]
+    found: dict | None = None
+    if selected_data is not None:
+        found = {k: v for k, v in selected_data.items() if not k.startswith("_")}
+        if found.get("workspace") is None:
+            found["workspace"] = focused_workspace
+
+    focused_output_name = None
+    if found and found.get("monitor"):
+        focused_output_name = found["monitor"]
+    else:
+        for out in outputs:
+            if out.get("focused"):
+                focused_output_name = out.get("name")
+                break
+    window_output = None
+    for out in outputs:
+        if out.get("name") == focused_output_name:
+            out["focused"] = True
+            out["workspace"] = found.get("workspace") if found else out.get("workspace")
+            window_output = out
+            break
+    if window_output is None and outputs:
+        for out in outputs:
+            if out.get("active"):
+                out["focused"] = True
+                window_output = out
+                break
+        if window_output is None:
+            window_output = outputs[0]
+            window_output["focused"] = True
+    if focused_output_name is None and window_output is not None:
+        focused_output_name = window_output.get("name")
+    ctx: dict[str, Any] = {
+        "compositor": "i3",
+        "source": "i3-msg -t get_tree",
+        "screen_count": len(outputs),
+        "multiple_screens": len(outputs) > 1,
+        "focused_output": focused_output_name,
+        "output": window_output,
+        "window_output": window_output,
+        "output_rect": _output_rect_of(window_output),
+        "outputs": outputs,
+    }
+    if found:
+        if not found.get("monitor") and window_output:
+            found["monitor"] = window_output.get("name")
+        if not found.get("workspace") and focused_workspace is not None:
+            found["workspace"] = focused_workspace
+        ctx.update(found)
+    return ctx
+
+
+def parse_sway_tree(tree: Any) -> dict | None:
+    """Convert ``swaymsg -t get_tree`` JSON to the same context shape."""
+    if not isinstance(tree, dict) or not isinstance(tree.get("type"), str):
+        return None
+    walked = _walk_i3_sway_tree(tree)
+    outputs = walked["outputs"]
+    selected_data = walked["selected"]["data"] if walked["selected"] else None
+    found: dict | None = None
+    if selected_data is not None:
+        found = {k: v for k, v in selected_data.items() if not k.startswith("_")}
+        if found.get("workspace") is None:
+            found["workspace"] = walked["focused_workspace"]
+    focused_workspace = walked["focused_workspace"]
     for out in outputs:
         if out.get("focused"):
             out["workspace"] = focused_workspace
@@ -330,6 +541,14 @@ def parse_sway_tree(tree: Any) -> dict | None:
     if focused_output is None and outputs:
         focused_output = outputs[0]
         focused_output["focused"] = True
+    if found and found.get("monitor"):
+        for out in outputs:
+            if out.get("name") == found["monitor"]:
+                out["focused"] = True
+                if focused_output is not None and focused_output is not out:
+                    focused_output["focused"] = False
+                focused_output = out
+                break
     ctx: dict[str, Any] = {
         "compositor": "sway",
         "source": "swaymsg -t get_tree",
@@ -338,6 +557,7 @@ def parse_sway_tree(tree: Any) -> dict | None:
         "focused_output": focused_output.get("name") if focused_output else None,
         "output": focused_output,
         "window_output": focused_output,
+        "output_rect": _output_rect_of(focused_output),
         "outputs": outputs,
     }
     if found:
@@ -345,16 +565,8 @@ def parse_sway_tree(tree: Any) -> dict | None:
             found["monitor"] = focused_output.get("name")
         if focused_output and not found.get("workspace"):
             found["workspace"] = focused_output.get("workspace")
-        monitor_name = found.get("monitor")
-        if monitor_name:
-            for out in outputs:
-                if out.get("name") == monitor_name:
-                    ctx["output"] = out
-                    ctx["window_output"] = out
-                    break
         ctx.update(found)
     return ctx
-
 
 def _run_json(cmd: list[str], timeout: float) -> tuple[Any | None, str | None]:
     try:
@@ -439,10 +651,12 @@ def probe(timeout: float = 1.0, *, use_cul: bool = True) -> dict:
         "context": {},
         "errors": [],
         "qwertywmctl_present": False,
+        "i3msg_present": False,
         "swaymsg_present": False,
     }
     try:
         info["qwertywmctl_present"] = bool(shutil.which(QVERTYWMCONTROL))
+        info["i3msg_present"] = bool(shutil.which(I3MSG))
         info["swaymsg_present"] = bool(shutil.which(SWAYMSG))
     except Exception as exc:  # noqa: BLE001
         info["errors"].append(f"búsqueda de binarios error: {type(exc).__name__}")
@@ -472,6 +686,38 @@ def probe(timeout: float = 1.0, *, use_cul: bool = True) -> dict:
             info["errors"].append("qwertywmctl get state JSON sin windows/focused_window")
     else:
         info["errors"].append("qwertywmctl no encontrado")
+
+    if info["i3msg_present"]:
+        tree, err = _run_json([I3MSG, "-t", "get_tree"], timeout)
+        if err:
+            info["errors"].append(err)
+        ctx = None
+        if tree is not None:
+            outputs_payload = None
+            out_err = None
+            try:
+                outputs_payload, out_err = _run_json([I3MSG, "-t", "get_outputs"], timeout)
+            except Exception as exc:  # noqa: BLE001
+                out_err = str(type(exc).__name__)
+            if out_err:
+                info["errors"].append(out_err)
+            try:
+                ctx = parse_i3_tree(tree, outputs_payload)
+            except Exception as exc:  # noqa: BLE001
+                info["errors"].append(f"i3-msg get_tree JSON inválido: {type(exc).__name__}")
+                ctx = None
+        if ctx is not None:
+            info.update(
+                {
+                    "compositor": "i3",
+                    "source": "i3-msg -t get_tree",
+                    "available": True,
+                    "context": ctx,
+                }
+            )
+            return info
+    else:
+        info["errors"].append("i3-msg no encontrado")
 
     if info["swaymsg_present"]:
         tree, err = _run_json([SWAYMSG, "-t", "get_tree"], timeout)
@@ -535,6 +781,7 @@ def window_context(timeout: float = 1.0) -> dict:
 
 __all__ = [
     "detect_compositor_name",
+    "parse_i3_tree",
     "parse_qwertywm_state",
     "parse_sway_tree",
     "probe",

@@ -39,6 +39,15 @@ def overlay_socket_path() -> Path:
     return Path(override) if override else runtime_dir() / "overlay.sock"
 
 
+CAPTURE_MODES = ("output", "window")
+SESSION_MODES = ("drive", "dry-run", "guide")
+
+
+def default_capture_mode() -> str:
+    value = str(os.environ.get("QVIENDO_CAPTURE_MODE", "output")).strip().lower()
+    return value if value in CAPTURE_MODES else "output"
+
+
 def ensure_runtime_dir() -> Path:
     d = runtime_dir()
     d.mkdir(parents=True, exist_ok=True)

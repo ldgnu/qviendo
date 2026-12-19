@@ -5,13 +5,19 @@ import time
 import unittest
 from pathlib import Path
 
+from unittest import mock
+
+from qviendo import overlay as overlay_mod
 from qviendo.overlay import (
     AnnotationStore,
     OverlayClient,
     OverlayCommandServer,
     OverlayHandshakeError,
     OverlayUnavailable,
+    annotations_available_for,
     apply_input_regions,
+    detect_window_backend,
+    select_overlay_backend,
 )
 
 
@@ -139,6 +145,129 @@ class TestOverlayProtocol(unittest.TestCase):
         self.assertEqual(self.events["annotations"][0]["frame_width"], 640)
         self.assertEqual(self.events["cleared"], 1)
         self.assertEqual(self.state["seqs"], [7])
+
+    def test_state_run_mode_and_capture_mode_sanitized_and_in_status(self):
+        self._start_full(lambda *a: "approve")
+        client = OverlayClient(self.sock, timeout=1.0)
+        self.assertTrue(client.state(state="THINKING", run_mode="dry-run", capture_mode="window"))
+        st = self.events["states"][-1]
+        self.assertEqual(st["run_mode"], "dry-run")
+        self.assertEqual(st["capture_mode"], "window")
+        # run_mode is sanitized/truncated at socket edge
+        client._command(json.dumps({"cmd": "state", "run_mode": "x" * 200}))
+        self.assertEqual(len(self.events["states"][-1]["run_mode"]), 32)
+
+    def test_detect_window_backend_env_selection(self):
+        self.assertEqual(detect_window_backend({"WAYLAND_DISPLAY": "wayland-1"}), "layer-shell")
+        self.assertEqual(detect_window_backend({"DISPLAY": ":0", "XDG_SESSION_TYPE": "x11"}), "gtk-x11")
+        self.assertEqual(detect_window_backend({"DISPLAY": ":0", "I3SOCK": "/tmp/i3"}), "gtk-x11")
+        self.assertEqual(
+            detect_window_backend({"WAYLAND_DISPLAY": "wayland-1", "DISPLAY": ":0", "GDK_BACKEND": "x11"}),
+            "gtk-x11",
+        )
+        self.assertEqual(detect_window_backend({}, prefer="gtk-x11"), "gtk-x11")
+        self.assertEqual(detect_window_backend({}, prefer="layer-shell"), "layer-shell")
+
+    def test_annotations_available_without_compositor(self):
+        class FakeDisplay:
+            def __init__(self, comp):
+                self.comp = comp
+
+            def is_composited(self):
+                return self.comp
+
+        self.assertTrue(annotations_available_for("layer-shell", None))
+        self.assertFalse(annotations_available_for("gtk-x11", None))
+        self.assertFalse(annotations_available_for("gtk-x11", FakeDisplay(False)))
+        self.assertTrue(annotations_available_for("gtk-x11", FakeDisplay(True)))
+
+    def test_check_overlay_gtk_x11_does_not_require_layer_shell(self):
+        import gi
+
+        orig = gi.require_version
+
+        def fake_require(name, version):
+            if name == "Gtk4LayerShell":
+                raise ValueError("simulated missing Gtk4LayerShell")
+            return orig(name, version)
+
+        with mock.patch.object(gi, "require_version", side_effect=fake_require):
+            res_x11 = overlay_mod.check_overlay(backend="gtk-x11")
+            res_layer = overlay_mod.check_overlay(backend="layer-shell")
+        self.assertEqual(res_x11["backend"], "gtk-x11")
+        self.assertTrue(res_x11["gtk4"]["available"])
+        self.assertTrue(res_x11["gdkx11"]["available"])
+        self.assertTrue(res_x11["ready"])
+        self.assertNotIn("Gtk4LayerShell typelib (gui-libs/gtk4-layer-shell)", res_x11["missing"])
+        self.assertEqual(res_layer["backend"], "layer-shell")
+        self.assertFalse(res_layer["gtk4_layer_shell"]["available"])
+        self.assertFalse(res_layer["ready"])
+        self.assertIn("Gtk4LayerShell typelib (gui-libs/gtk4-layer-shell)", res_layer["missing"])
+
+    def test_client_checks_error_replies_and_validates_coords(self):
+        class FakeTransport(OverlayClient):
+            def __init__(self, reply):
+                super().__init__("/nonexistent", timeout=0.1)
+                self.reply = reply
+                self.sent = []
+
+            def _command(self, line, timeout=None):
+                self.sent.append(line)
+                return self.reply
+
+        err = FakeTransport('{"reply":"error","error":"nope"}')
+        ann = {"type": "annotate", "shape": "text", "x": 1, "y": 2, "label": "x"}
+        self.assertFalse(err.annotate(ann))
+        self.assertFalse(err.state(state="IDLE"))
+        self.assertFalse(err.notify("k"))
+        self.assertFalse(err.clear())
+        self.assertFalse(err.hide_ui())
+        ok = FakeTransport('{"reply":"ok"}')
+        self.assertTrue(ok.annotate(ann))
+        self.assertTrue(ok.state(state="IDLE"))
+        self.assertTrue(ok.notify("k"))
+        self.assertTrue(ok.clear())
+        self.assertTrue(ok.hide_ui())
+        bad = FakeTransport('{"reply":"ok"}')
+        for ann_bad in (
+            {"type": "annotate", "shape": "text", "x": float("nan"), "y": 1, "label": "x"},
+            {"type": "annotate", "shape": "text", "x": 1, "y": float("inf"), "label": "x"},
+            {"type": "annotate", "shape": "text", "x": 100001, "y": 1, "label": "x"},
+            {"type": "annotate", "shape": "arrow", "x": 1, "y": 1, "to": [float("nan"), 2], "label": "x"},
+        ):
+            self.assertFalse(bad.annotate(ann_bad))
+        self.assertEqual(bad.sent, [])
+
+    def test_select_overlay_backend_dev_wayland_not_forced_x11(self):
+        res = select_overlay_backend(dev=True, env={"WAYLAND_DISPLAY": "wayland-1"})
+        self.assertEqual(res["label"], "gtk-dev")
+        self.assertFalse(res["use_layer_shell"])
+        self.assertFalse(res["force_gdk_x11"])
+        res2 = select_overlay_backend(dev=True, backend="gtk-x11", env={"WAYLAND_DISPLAY": "wayland-1"})
+        self.assertEqual(res2["label"], "gtk-x11")
+        self.assertTrue(res2["force_gdk_x11"])
+        res3 = select_overlay_backend(dev=True, env={"DISPLAY": ":0"})
+        self.assertEqual(res3["label"], "gtk-x11")
+        res4 = select_overlay_backend(dev=False, env={"WAYLAND_DISPLAY": "wayland-1"})
+        self.assertEqual(res4["label"], "layer-shell")
+        res5 = select_overlay_backend(dev=False, env={"DISPLAY": ":0", "I3SOCK": "/tmp/i3"})
+        self.assertEqual(res5["label"], "gtk-x11")
+        self.assertTrue(res5["force_gdk_x11"])
+
+    def test_hide_ui_command_keeps_annotations_endpoint(self):
+        events = {"hide_ui": 0}
+        srv = OverlayCommandServer(
+            self.sock,
+            on_hide=lambda seq: True,
+            on_show=lambda: True,
+            on_hide_ui=lambda: events.__setitem__("hide_ui", events["hide_ui"] + 1) or True,
+        )
+        srv.prepare()
+        srv.start()
+        self.srv = srv
+        client = OverlayClient(self.sock, timeout=1.0)
+        self.assertTrue(client.hide_ui())
+        self.assertEqual(events["hide_ui"], 1)
 
     def test_confirm_request_approve_deny_and_payload(self):
         self._start_full(
