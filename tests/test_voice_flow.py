@@ -116,8 +116,17 @@ class FakeOverlay:
     def __init__(self):
         self.states = []
         self.notifies = []
+        self.panel_calls = []
 
     def ping(self, timeout=None):
+        return True
+
+    def show_panel(self, timeout=None):
+        self.panel_calls.append("show_panel")
+        return True
+
+    def hide_panel(self, timeout=None):
+        self.panel_calls.append("hide_panel")
         return True
 
     def state(self, timeout=None, **fields):
@@ -329,11 +338,18 @@ class TestVoiceFlow(unittest.TestCase):
     def test_text_mode_toggle_does_not_record_and_mode_switch_cancels_voice(self):
         daemon, sock, created, recorders, overlay, cleanup = self._start()
         try:
-            # text mode toggle keeps old behavior and never starts recorder
+            # text mode toggle shows/focuses panel then hides it, never records
             r = request_daemon("hotkey", sock_path=sock, arg="toggle")
             self.assertTrue(r["ok"])
+            self.assertEqual(r.get("panel"), "shown")
+            self.assertEqual(overlay.panel_calls, ["show_panel"])
+            r_hide = request_daemon("hotkey", sock_path=sock, arg="toggle")
+            self.assertTrue(r_hide["ok"])
+            self.assertEqual(r_hide.get("panel"), "hidden")
+            self.assertEqual(overlay.panel_calls, ["show_panel", "hide_panel"])
             self.assertNotIn("listening", [k for k, v in r.items() if v is True and k == "listening"])
             self.assertEqual(recorders, [])
+            request_daemon("hotkey", sock_path=sock, arg="toggle")  # show again for later?
             # start voice then switch mode -> cancels recording
             request_daemon("hotkey", sock_path=sock, arg="mode")
             request_daemon("hotkey", sock_path=sock, arg="toggle")
@@ -342,6 +358,178 @@ class TestVoiceFlow(unittest.TestCase):
             self.assertEqual(rep["mode"], "text")
             self.assertTrue(self._wait(lambda: recorders[0].cancelled))
             self.assertFalse(request_daemon("status", sock_path=sock)["listening"])
+        finally:
+            cleanup()
+
+
+class StubbornSTT:
+    """Ignores cancel_event and blocks until release (stale worker test)."""
+
+    name = "stubborn"
+    last_latency_ms = 1.0
+
+    def __init__(self, text="transcript viejo", *, exc=None):
+        self.text = text
+        self.exc = exc
+        self.calls = 0
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def transcribe(self, wav_bytes, language="es", cancel_event=None):
+        self.calls += 1
+        self.started.set()
+        self.release.wait(5.0)
+        if self.exc is not None:
+            raise self.exc
+        return self.text
+
+
+class TestVoiceGenerationRegression(unittest.TestCase):
+    def _start(self, stt):
+        td = tempfile.TemporaryDirectory()
+        env_patch = mock.patch.dict(
+            os.environ,
+            {
+                "XDG_STATE_HOME": td.name,
+                "XDG_CONFIG_HOME": td.name,
+                "QVIENDO_VOICE_MODE": "",
+            },
+            clear=False,
+        )
+        env_patch.start()
+        sock = Path(td.name) / "control.sock"
+        overlay = FakeOverlay()
+        created = []
+        recorders = []
+
+        def factory(instruction, daemon, **kwargs):
+            s = VoiceFakeSession(instruction, daemon, **kwargs)
+            created.append(s)
+            return s
+
+        def rec_factory():
+            r = FakeRecorder()
+            recorders.append(r)
+            return r
+
+        daemon = Daemon(
+            sock_path=sock,
+            session_factory=factory,
+            enable_human_input=False,
+            allow_no_evdev=True,
+            overlay_client=overlay,
+            recorder_factory=rec_factory,
+            stt=stt,
+        )
+        thread = threading.Thread(target=daemon.serve_forever, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                request_daemon("status", timeout=0.2, sock_path=sock)
+                break
+            except ControlUnavailable:
+                time.sleep(0.02)
+        else:
+            raise AssertionError("daemon did not start")
+
+        def cleanup():
+            daemon._stop_event.set()
+            thread.join(timeout=1.5)
+            env_patch.stop()
+            td.cleanup()
+
+        return sock, created, recorders, cleanup
+
+    def _wait(self, pred, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if pred():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def _start_blocked_old_job(self, stt):
+        sock, created, recorders, cleanup = self._start(stt)
+        request_daemon("hotkey", sock_path=sock, arg="mode")
+        request_daemon("hotkey", sock_path=sock, arg="toggle")
+        assert self._wait(lambda: len(recorders) == 1 and recorders[0].started)
+        request_daemon("hotkey", sock_path=sock, arg="toggle")
+        assert stt.started.wait(2.0)
+        assert self._wait(lambda: request_daemon("status", sock_path=sock)["transcribing"])
+        return sock, created, recorders, cleanup
+
+    def test_stale_stt_ignoring_cancel_cannot_overwrite_new_job_or_start_session(self):
+        stt = StubbornSTT("transcript viejo")
+        sock, created, recorders, cleanup = self._start_blocked_old_job(stt)
+        try:
+            t0 = time.monotonic()
+            rep = request_daemon("stop", sock_path=sock)
+            elapsed = time.monotonic() - t0
+            self.assertTrue(rep["ok"])
+            self.assertTrue(rep.get("voice_cancelled"))
+            self.assertLess(elapsed, 0.8)  # stop must not wait for blocked worker
+            st = request_daemon("status", sock_path=sock)
+            self.assertFalse(st["listening"])
+            self.assertFalse(st["transcribing"])
+            self.assertEqual(created, [])
+
+            # new recording starts while old worker is still blocked in STT
+            r = request_daemon("hotkey", sock_path=sock, arg="toggle")
+            self.assertTrue(r["ok"])
+            self.assertTrue(self._wait(lambda: len(recorders) == 2 and recorders[1].started))
+            st = request_daemon("status", sock_path=sock)
+            self.assertTrue(st["listening"])
+            self.assertFalse(st["transcribing"])
+            self.assertIsNone(st.get("last_error"))
+            self.assertEqual(recorders[1].started, True)
+
+            # release old STT result: must be discarded entirely
+            stt.release.set()
+            time.sleep(0.35)
+            self.assertEqual(created, [])  # old transcript must NOT start a session
+            st = request_daemon("status", sock_path=sock)
+            self.assertTrue(st["listening"])
+            self.assertFalse(st["transcribing"])
+            self.assertIsNone(st.get("last_error"))
+            self.assertIsNone(st.get("transcript"))
+            self.assertFalse(recorders[1].cancelled)
+        finally:
+            cleanup()
+
+    def test_stale_stt_error_does_not_contaminate_new_job_last_error(self):
+        stt = StubbornSTT(exc=STTError("viejo error"))
+        sock, created, recorders, cleanup = self._start_blocked_old_job(stt)
+        try:
+            request_daemon("stop", sock_path=sock)
+            request_daemon("hotkey", sock_path=sock, arg="toggle")
+            self.assertTrue(self._wait(lambda: len(recorders) == 2 and recorders[1].started))
+            st = request_daemon("status", sock_path=sock)
+            self.assertIsNone(st.get("last_error"))
+            stt.release.set()
+            time.sleep(0.3)
+            st = request_daemon("status", sock_path=sock)
+            self.assertTrue(st["listening"])
+            self.assertIsNone(st.get("last_error"))
+            self.assertEqual(created, [])
+        finally:
+            cleanup()
+
+    def test_normal_cooperative_cancel_worker_still_stops_fast(self):
+        stt = FakeSTT("nunca", block=True)
+        sock, created, recorders, cleanup = self._start(stt)
+        try:
+            request_daemon("hotkey", sock_path=sock, arg="mode")
+            request_daemon("hotkey", sock_path=sock, arg="toggle")
+            self.assertTrue(self._wait(lambda: len(recorders) == 1 and recorders[0].started))
+            request_daemon("hotkey", sock_path=sock, arg="toggle")
+            self.assertTrue(stt.started.wait(2.0))
+            t0 = time.monotonic()
+            rep = request_daemon("stop", sock_path=sock)
+            self.assertLess(time.monotonic() - t0, 0.8)
+            self.assertTrue(rep.get("voice_cancelled"))
+            self.assertTrue(self._wait(lambda: not request_daemon("status", sock_path=sock)["transcribing"]))
+            self.assertEqual(created, [])
         finally:
             cleanup()
 
@@ -413,7 +601,7 @@ class TestVoiceCLI(unittest.TestCase):
             name = "groq"
             last_latency_ms = 1.0
 
-            def transcribe(self, data, language="es"):
+            def transcribe(self, data, language="es", cancel_event=None):
                 assert data == b"RIFFWAV"
                 return "abrí el navegador"
 
@@ -440,6 +628,53 @@ class TestVoiceCLI(unittest.TestCase):
                         rc2 = cli.main(["listen", "--run"])
         self.assertEqual(rc2, 1)
         self.assertFalse(json.loads(buf2.getvalue())["ok"])
+
+    def test_cli_transcribe_rejects_oversize_before_read(self):
+        with tempfile.TemporaryDirectory() as td:
+            wav = Path(td) / "big.wav"
+            wav.write_bytes(b"x" * 11)
+            buf = io.StringIO()
+            with mock.patch("qviendo.stt.groq.MAX_AUDIO_BYTES", 10):
+                with mock.patch("qviendo.stt.get_stt") as get_stt:
+                    with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("must not read")):
+                        with redirect_stdout(buf):
+                            rc = cli.main(["transcribe", str(wav)])
+            self.assertEqual(rc, 2)
+            out = json.loads(buf.getvalue())
+            self.assertFalse(out["ok"])
+            self.assertIn("demasiado grande", out["error"])
+            get_stt.assert_not_called()
+
+    def test_cli_listen_keyboard_interrupt_during_transcribe_clean(self):
+        class FakeRecorder:
+            def __init__(self, **kwargs):
+                pass
+
+            def start(self):
+                pass
+
+            def wait(self, timeout=None):
+                return True
+
+            def stop(self):
+                return b"RIFFWAV"
+
+            def cancel(self):
+                pass
+
+        class InterruptedStt:
+            def transcribe(self, data, language="es", cancel_event=None):
+                raise KeyboardInterrupt()
+
+        buf = io.StringIO()
+        with mock.patch("qviendo.audio.AudioRecorder", FakeRecorder):
+            with mock.patch("qviendo.stt.get_stt", return_value=InterruptedStt()):
+                with redirect_stdout(buf), redirect_stderr(io.StringIO()):
+                    rc = cli.main(["listen"])
+        self.assertEqual(rc, 130)
+        out = json.loads(buf.getvalue())
+        self.assertFalse(out["ok"])
+        self.assertIn("cancelada", out["error"])
 
 
 if __name__ == "__main__":

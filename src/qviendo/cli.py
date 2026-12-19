@@ -227,17 +227,32 @@ def cmd_consent(args) -> int:
 def cmd_transcribe(args) -> int:
     from .stt import STTError, get_stt
 
+    from .stt.groq import MAX_AUDIO_BYTES
+
     path = Path(args.file)
     try:
         if not path.is_file():
             _print_json({"ok": False, "error": f"archivo WAV no existe: {path}"})
             return 2
-        wav_bytes = path.read_bytes()
+        st_size = path.stat().st_size
     except OSError as exc:
         _print_json({"ok": False, "error": f"no se pudo leer WAV: {type(exc).__name__}"})
         return 2
-    if not wav_bytes:
+    if st_size <= 0:
         _print_json({"ok": False, "error": "archivo WAV vacío"})
+        return 2
+    if st_size > MAX_AUDIO_BYTES:
+        _print_json(
+            {
+                "ok": False,
+                "error": f"archivo WAV demasiado grande ({st_size} bytes; máx {MAX_AUDIO_BYTES})",
+            }
+        )
+        return 2
+    try:
+        wav_bytes = path.read_bytes()
+    except OSError as exc:
+        _print_json({"ok": False, "error": f"no se pudo leer WAV: {type(exc).__name__}"})
         return 2
     try:
         stt = get_stt(getattr(args, "engine", None))
@@ -288,9 +303,19 @@ def cmd_listen(args) -> int:
     except AudioError as exc:
         _print_json({"ok": False, "error": str(exc)})
         return 1
+    import threading
+
+    cancel_event = threading.Event()
     try:
         stt = get_stt(getattr(args, "engine", None))
-        text = stt.transcribe(wav, language=getattr(args, "language", "es"))
+        text = stt.transcribe(
+            wav, language=getattr(args, "language", "es"), cancel_event=cancel_event
+        )
+    except KeyboardInterrupt:
+        cancel_event.set()
+        wav = b""
+        _print_json({"ok": False, "error": "transcripción cancelada"})
+        return 130
     except STTError as exc:
         _print_json({"ok": False, "error": str(exc)})
         return 1

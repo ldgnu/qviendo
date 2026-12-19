@@ -182,7 +182,7 @@ class AudioRecorder:
             proc = factory(
                 cmd,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 bufsize=0,
             )
         except FileNotFoundError as exc:
@@ -298,8 +298,9 @@ class AudioRecorder:
             except Exception:
                 pass
             try:
-                if getattr(proc, "stderr", None):
-                    proc.stderr.close()
+                err_stream = getattr(proc, "stderr", None)
+                if err_stream is not None and hasattr(err_stream, "close"):
+                    err_stream.close()
             except Exception:
                 pass
             self._running = False

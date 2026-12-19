@@ -2,6 +2,7 @@ import io
 import math
 import os
 import struct
+import subprocess
 import tempfile
 import threading
 import time
@@ -128,9 +129,11 @@ class TestAudio(unittest.TestCase):
         pcm = tone_pcm(0.15)
         proc = FakeProc([pcm, b""])
         cmds = []
+        popen_kwargs = {}
 
         def factory(cmd, **kwargs):
             cmds.append(list(cmd))
+            popen_kwargs.update(kwargs)
             return proc
 
         rec = AudioRecorder(popen_factory=factory, max_seconds=2.0)
@@ -154,6 +157,8 @@ class TestAudio(unittest.TestCase):
             self.assertEqual(wf.readframes(wf.getnframes()), pcm)
         self.assertTrue(proc.terminated)
         self.assertEqual(rec.pcm_size(), 0)
+        self.assertIs(popen_kwargs.get("stdout"), subprocess.PIPE)
+        self.assertIs(popen_kwargs.get("stderr"), subprocess.DEVNULL)
 
     def test_max_seconds_trims_audio_and_auto_stops(self):
         pcm = tone_pcm(1.0)  # > max

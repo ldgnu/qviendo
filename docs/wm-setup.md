@@ -131,7 +131,11 @@ Hotkeys ya aplicados en `~/.config/qwertywm/qviendo.conf`:
 `Control+space` → `qviendo hotkey toggle`, `Control+Alt+d` → `qviendo hotkey mode`.
 
 - `Control+Alt+d`: alterna `text` ↔ `voice` (overlay muestra el modo; persiste en
-  `$XDG_STATE_HOME/qviendo/voice_mode.json`).
+  `$XDG_STATE_HOME/qviendo/voice_mode.json`). El daemon auto-inicia el overlay
+  al arrancar (o si murió) y lo cierra al apagarse; `qviendo status` debe
+  mostrar `overlay: running`.
+- En modo texto `Control+space` muestra/enfoca el panel de texto del overlay
+  (`show_panel`); el segundo `Control+space` lo oculta (`hide_panel`).
 - En modo `voice`, `Control+space` inicia `pw-record` 16 kHz mono s16 a stdout
   (RAM, overlay “Escuchando…”). Segundo `Control+space`, auto-silencio (0.8 s
   tras voz) o tope 20 s cortan; transcribe con Groq `whisper-large-v3` y lanza

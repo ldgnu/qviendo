@@ -2,10 +2,11 @@
 
 Surfaces (all layer-shell OVERLAY layer, namespaced qviendo-*):
   * HUD (top-right, passthrough): session state, model ``say``, active model,
-    brief instruction/transcript and voice-listening stub.
+    brief instruction and live voice transcript (listening/transcribing).
   * Interactive panel (bottom-left, on-demand keyboard): text entry that sends
     ``do`` to the daemon control socket, Stop button (``stop``), status and
-    voice stub indicator.
+    real voice mode indicator; ``show_panel`` focuses the entry (Ctrl+Space in
+    text mode), ``hide_panel`` hides it again.
   * Confirmation modal (centered, blocking): question, reason, readable
     proposed action, Approve/Deny buttons and 30 s countdown (timeout = deny).
     The overlay only displays/returns the human decision; the controller never
@@ -326,6 +327,14 @@ class OverlayClient:
         """Hide HUD/panel/modal but keep TTL annotations visible."""
         return self._json_ok({"cmd": "hide_ui"}, timeout=timeout)
 
+    def show_panel(self, timeout: float | None = None) -> bool:
+        """Show the interactive text panel and focus its entry."""
+        return self._json_ok({"cmd": "show_panel"}, timeout=timeout)
+
+    def hide_panel(self, timeout: float | None = None) -> bool:
+        """Hide the interactive text panel (HUD stays visible)."""
+        return self._json_ok({"cmd": "hide_panel"}, timeout=timeout)
+
     def request_confirm(
         self,
         confirm_id: str,
@@ -428,6 +437,8 @@ class OverlayCommandServer(threading.Thread):
         on_annotate: Callable[[dict], bool] | None = None,
         on_clear: Callable[[], bool] | None = None,
         on_hide_ui: Callable[[], bool] | None = None,
+        on_show_panel: Callable[[], bool] | None = None,
+        on_hide_panel: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(name="qviendo-overlay-socket", daemon=True)
         self.socket_path = Path(socket_path)
@@ -440,6 +451,8 @@ class OverlayCommandServer(threading.Thread):
         self.on_annotate = on_annotate
         self.on_clear = on_clear
         self.on_hide_ui = on_hide_ui
+        self.on_show_panel = on_show_panel
+        self.on_hide_panel = on_hide_panel
         self._stop = threading.Event()
         self._sock: socket.socket | None = None
         self._workers: list[threading.Thread] = []
@@ -751,6 +764,16 @@ class OverlayCommandServer(threading.Thread):
                 return json.dumps({"reply": "error", "error": "hide_ui unsupported"})
             ok = bool(self.on_hide_ui())
             return json.dumps({"reply": "ok" if ok else "error"})
+        if cmd == "show_panel":
+            if self.on_show_panel is None:
+                return json.dumps({"reply": "error", "error": "show_panel unsupported"})
+            ok = bool(self.on_show_panel())
+            return json.dumps({"reply": "ok" if ok else "error"})
+        if cmd == "hide_panel":
+            if self.on_hide_panel is None:
+                return json.dumps({"reply": "error", "error": "hide_panel unsupported"})
+            ok = bool(self.on_hide_panel())
+            return json.dumps({"reply": "ok" if ok else "error"})
         if cmd == "ping":
             return "PONG"
         if cmd == "hide":
@@ -993,6 +1016,7 @@ def run_overlay(
             self.notice_text = ""
             self.mode = "text"
             self.hidden = False
+            self.panel_open = True
             self._click_through_warned = False
             self._input_regions = {
                 "hud_empty": False,
@@ -1713,6 +1737,71 @@ def run_overlay(
                 return
             self._finalize_confirm(state, decision)
 
+        def show_panel(self) -> bool:
+            hold = threading.Event()
+            hold.ok = False  # type: ignore[attr-defined]
+
+            def finish() -> bool:
+                hold.ok = True  # type: ignore[attr-defined]
+                hold.set()
+                return False
+
+            def do_show_panel() -> bool:
+                try:
+                    self.hidden = False
+                    self.hud.set_visible(True)
+                    self.panel.set_visible(True)
+                    self.panel.present()
+                    self.panel_open = True
+                    try:
+                        self.entry.grab_focus()
+                    except Exception:
+                        pass
+                    self._schedule_input_regions()
+                    display = Gdk.Display.get_default()
+                    if display is not None and hasattr(display, "sync"):
+                        try:
+                            display.sync()
+                        except Exception:
+                            pass
+                    GLib.timeout_add(25, finish)
+                except Exception:
+                    hold.set()
+                return False
+
+            GLib.idle_add(do_show_panel)
+            hold.wait(timeout=0.5)
+            return bool(getattr(hold, "ok", False))
+
+        def hide_panel(self) -> bool:
+            hold = threading.Event()
+            hold.ok = False  # type: ignore[attr-defined]
+
+            def finish() -> bool:
+                hold.ok = True  # type: ignore[attr-defined]
+                hold.set()
+                return False
+
+            def do_hide_panel() -> bool:
+                try:
+                    self.panel.set_visible(False)
+                    self.panel_open = False
+                    self._schedule_input_regions()
+                    display = Gdk.Display.get_default()
+                    if display is not None and hasattr(display, "sync"):
+                        try:
+                            display.sync()
+                        except Exception:
+                            pass
+                    GLib.timeout_add(25, finish)
+                except Exception:
+                    hold.set()
+                return False
+
+            GLib.idle_add(do_hide_panel)
+            hold.wait(timeout=0.5)
+            return bool(getattr(hold, "ok", False))
+
         def hide_ui(self) -> bool:
             """Hide HUD/panel/modal but leave annotations until TTL expiry."""
             hold = threading.Event()
@@ -1728,6 +1817,7 @@ def run_overlay(
                     self.hud.set_visible(False)
                     self.panel.set_visible(False)
                     self.modal.set_visible(False)
+                    self.panel_open = False
                     if self.annotations_available and self.annotations.count() > 0:
                         self.annotation_window.set_visible(True)
                         self.annotation_window.present()
@@ -1764,6 +1854,7 @@ def run_overlay(
             def do_hide() -> bool:
                 try:
                     self.hidden = True
+                    self.panel_open = False
                     for w in self._all_windows():
                         w.set_visible(False)
                     display = Gdk.Display.get_default()
@@ -1797,6 +1888,7 @@ def run_overlay(
                     self.hidden = False
                     self.hud.set_visible(True)
                     self.panel.set_visible(True)
+                    self.panel_open = True
                     self.hud.present()
                     self.panel.present()
                     if self._active_confirm is not None:
@@ -1835,6 +1927,8 @@ def run_overlay(
                 "annotations": self.annotations.count(),
                 "confirm_active": self._active_confirm is not None,
                 "listening": self._listening,
+                "transcribing": self._transcribing,
+                "panel_open": bool(self.panel_open),
                 "input_regions": dict(self._input_regions),
             }
 
@@ -1858,6 +1952,8 @@ def run_overlay(
             on_annotate=ui.add_annotation,
             on_clear=ui.clear_annotations,
             on_hide_ui=ui.hide_ui,
+            on_show_panel=ui.show_panel,
+            on_hide_panel=ui.hide_panel,
         )
         server.prepare()
         server.start()

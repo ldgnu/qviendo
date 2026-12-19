@@ -16,6 +16,7 @@ import os
 import selectors
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -66,6 +67,16 @@ class PendingConfirm:
     overlay_modal_active: bool = False
 
 
+@dataclass
+class _VoiceJob:
+    id: int
+    recorder: object
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    stop_event: threading.Event = field(default_factory=threading.Event)
+    cancelled: bool = False
+    thread: threading.Thread | None = None
+
+
 class Daemon:
     def __init__(
         self,
@@ -84,6 +95,8 @@ class Daemon:
         voice_no_voice_seconds: float = 5.0,
         voice_silence_seconds: float = 0.8,
         voice_language: str = "es",
+        overlay_autostart: bool = True,
+        overlay_start_timeout: float = 3.0,
     ) -> None:
         self.sock_path = Path(sock_path) if sock_path else control_socket_path()
         self._overlay_client = overlay_client
@@ -99,6 +112,11 @@ class Daemon:
         self.voice_no_voice_seconds = float(voice_no_voice_seconds)
         self.voice_silence_seconds = float(voice_silence_seconds)
         self.voice_language = str(voice_language or "es")
+        self._overlay_autostart = bool(overlay_autostart)
+        self._overlay_start_timeout = float(overlay_start_timeout)
+        self._overlay_proc = None
+        self._overlay_lock = threading.Lock()
+        self._panel_open = False
         self.status = RuntimeStatus(
             pid=os.getpid(),
             overlay=_overlay_state(),
@@ -119,11 +137,9 @@ class Daemon:
         self._human_input_reason = "not started"
         self._pending_abort_reason: str | None = None
         self._voice_lock = threading.Lock()
-        self._voice_thread: threading.Thread | None = None
-        self._recorder = None
-        self._voice_state = "idle"  # idle | listening | transcribing
-        self._voice_stop_event = threading.Event()
-        self._voice_cancel_event = threading.Event()
+        self._voice_job: _VoiceJob | None = None
+        self._voice_seq = 0
+        self._voice_state = "idle"  # idle | starting | listening | transcribing
 
     def is_running(self, timeout: float = 0.4) -> bool:
         """True if a daemon answers on THIS daemon's configured control socket."""
@@ -138,10 +154,128 @@ class Daemon:
             return self._overlay_client
         return OverlayClient(overlay_socket_path(), timeout=0.4)
 
+    def _overlay_ping(self, timeout: float = 0.2) -> bool:
+        if self._overlay_client is not None:
+            try:
+                return bool(self._overlay_client.ping(timeout=timeout))
+            except Exception:
+                return False
+        try:
+            return bool(OverlayClient(overlay_socket_path(), timeout=timeout).ping(timeout=timeout))
+        except Exception:
+            return False
+
+    def _overlay_is_running(self) -> bool:
+        return self._overlay_ping(0.15)
+
+    def _ensure_overlay(self, timeout: float | None = None) -> bool:
+        """Ensure overlay process is running (auto-start once, no duplicates)."""
+        if self._overlay_client is not None:
+            return True
+        if self._overlay_ping(0.12):
+            self._update_status(overlay="running")
+            return True
+        if not self._overlay_autostart:
+            self._update_status(overlay="stopped")
+            return False
+        with self._overlay_lock:
+            if self._overlay_ping(0.12):
+                self._update_status(overlay="running")
+                return True
+            proc = self._overlay_proc
+            if proc is None or (hasattr(proc, "poll") and proc.poll() is not None):
+                env = dict(os.environ)
+                src = str(self.repo_root / "src")
+                current = env.get("PYTHONPATH", "")
+                env["PYTHONPATH"] = src + ((":" + current) if current else "")
+                try:
+                    proc = subprocess.Popen(
+                        [sys.executable, "-m", "qviendo", "overlay"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                        cwd=str(self.repo_root),
+                        env=env,
+                    )
+                except Exception:
+                    self._overlay_proc = None
+                    self._update_status(overlay="stopped")
+                    return False
+                self._overlay_proc = proc
+                self._panel_open = False
+            wait_s = self._overlay_start_timeout if timeout is None else float(timeout)
+            deadline = time.monotonic() + max(0.1, wait_s)
+            while time.monotonic() < deadline:
+                if self._overlay_ping(0.15):
+                    self._update_status(overlay="running")
+                    return True
+                if proc is not None and hasattr(proc, "poll") and proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+            self._update_status(overlay="stopped")
+            return False
+
+    def _stop_overlay_process(self) -> None:
+        with self._overlay_lock:
+            proc, self._overlay_proc = self._overlay_proc, None
+        if proc is None:
+            return
+        try:
+            if hasattr(proc, "poll") and proc.poll() is not None:
+                return
+        except Exception:
+            pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=2.0)
+            return
+        except Exception:
+            pass
+        try:
+            proc.kill()
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
+
+    def _toggle_text_panel(self) -> str:
+        client = self._overlay_client
+        if client is None:
+            try:
+                client = self._overlay_client_or_default()
+            except Exception:
+                client = None
+        if self._panel_open:
+            self._panel_open = False
+            fn = getattr(client, "hide_panel", None) if client is not None else None
+            if callable(fn):
+                try:
+                    fn(timeout=0.5)
+                except Exception:
+                    pass
+            return "hidden"
+        self._panel_open = True
+        fn = getattr(client, "show_panel", None) if client is not None else None
+        if callable(fn):
+            try:
+                fn(timeout=0.5)
+            except Exception:
+                pass
+        return "shown"
+
     # --- voice capture / STT ---
     def _voice_active(self) -> bool:
         with self._voice_lock:
-            return self._voice_state != "idle" or self._voice_thread is not None
+            job = self._voice_job
+            return job is not None and not job.cancelled
+
+    def _voice_is_current(self, job: _VoiceJob) -> bool:
+        with self._voice_lock:
+            return (
+                self._voice_job is job
+                and not job.cancelled
+                and not job.cancel_event.is_set()
+            )
 
     def _make_recorder(self):
         if self._recorder_factory is not None:
@@ -184,46 +318,45 @@ class Daemon:
             pass
 
     def _cancel_voice(self, reason: str = "cancel") -> bool:
-        was_active = self._voice_active()
-        self._voice_cancel_event.set()
-        self._voice_stop_event.set()
+        """Invalidate the current voice job and return immediately (no join)."""
         with self._voice_lock:
-            rec = self._recorder
-            th = self._voice_thread
+            job = self._voice_job
+            if job is None or job.cancelled:
+                return False
+            job.cancelled = True
+            job.cancel_event.set()
+            job.stop_event.set()
+            self._voice_job = None
+            self._voice_state = "idle"
+            rec = job.recorder
         if rec is not None:
             try:
                 rec.cancel()
             except Exception:
                 pass
-        if th is not None and th is not threading.current_thread():
-            try:
-                th.join(timeout=2.0)
-            except Exception:
-                pass
-        with self._voice_lock:
-            self._recorder = None
-            self._voice_thread = None
-            self._voice_state = "idle"
-        if was_active:
-            fields = {
-                "listening": False,
-                "transcribing": False,
-                "last_error": f"voice: {reason}",
-            }
-            if self.status.state in ("LISTENING", "TRANSCRIBING"):
-                fields["state"] = "IDLE"
-            self._update_status(**fields)
-            self._push_overlay_voice()
-        return was_active
+        fields = {
+            "listening": False,
+            "transcribing": False,
+            "last_error": f"voice: {reason}",
+        }
+        if self.status.state in ("LISTENING", "TRANSCRIBING"):
+            fields["state"] = "IDLE"
+        self._update_status(**fields)
+        self._push_overlay_voice()
+        return True
 
     def _voice_toggle(self) -> dict:
         with self._voice_lock:
+            job = self._voice_job
             vstate = self._voice_state
-        if vstate == "listening":
-            self._voice_stop_event.set()
-            return {"ok": True, "voice": "stop_requested", "listening": True}
-        if vstate == "transcribing":
-            return {"ok": False, "error": "transcribiendo; esperá o usá stop", "voice": "transcribing"}
+        if job is not None and not job.cancelled:
+            if vstate == "listening":
+                job.stop_event.set()
+                return {"ok": True, "voice": "stop_requested", "listening": True}
+            if vstate == "transcribing":
+                # New PTT while a previous transcription is still running:
+                # invalidate old generation (non-blocking) and start fresh.
+                self._cancel_voice("new_toggle")
         # reject while an action session is active
         self._cleanup_finished_session()
         with self._lock:
@@ -231,9 +364,9 @@ class Daemon:
             t = self._session_thread
         if sess is not None and t is not None and t.is_alive():
             return {"ok": False, "error": "session already running", "voice": "idle"}
-        self._voice_stop_event.clear()
-        self._voice_cancel_event.clear()
         with self._voice_lock:
+            self._voice_seq += 1
+            job_id = self._voice_seq
             self._voice_state = "starting"
         try:
             recorder = self._make_recorder()
@@ -241,7 +374,6 @@ class Daemon:
         except Exception as exc:  # noqa: BLE001
             with self._voice_lock:
                 self._voice_state = "idle"
-                self._recorder = None
             msg = str(exc)[:160] if isinstance(exc, (AudioError, STTError)) else type(exc).__name__
             self._update_status(
                 listening=False,
@@ -250,8 +382,9 @@ class Daemon:
             )
             self._push_overlay_voice()
             return {"ok": False, "error": msg, "voice": "idle"}
+        job = _VoiceJob(id=job_id, recorder=recorder)
         with self._voice_lock:
-            self._recorder = recorder
+            self._voice_job = job
             self._voice_state = "listening"
         self._update_status(
             state="LISTENING",
@@ -263,36 +396,32 @@ class Daemon:
         )
         self._push_overlay_voice()
         th = threading.Thread(
-            target=self._voice_worker, args=(recorder,), name="qviendo-voice", daemon=True
+            target=self._voice_worker, args=(job,), name=f"qviendo-voice-{job_id}", daemon=True
         )
-        with self._voice_lock:
-            self._voice_thread = th
+        job.thread = th
         th.start()
         return {"ok": True, "voice": "listening", "listening": True}
 
-    def _voice_worker(self, recorder) -> None:
-        cancelled = False
+    def _voice_worker(self, job: _VoiceJob) -> None:
+        recorder = job.recorder
         stopped_ok = False
         try:
             while True:
-                if self._voice_cancel_event.is_set():
-                    cancelled = True
-                    recorder.cancel()
+                if not self._voice_is_current(job):
                     return
-                if self._voice_stop_event.is_set():
+                if job.stop_event.is_set():
                     break
                 if recorder.wait(0.05):
                     break
-            if self._voice_cancel_event.is_set():
-                cancelled = True
-                recorder.cancel()
+            if not self._voice_is_current(job):
                 return
             wav = recorder.stop()
             stopped_ok = True
-            if self._voice_cancel_event.is_set():
-                cancelled = True
+            if not self._voice_is_current(job):
                 return
             with self._voice_lock:
+                if self._voice_job is not job:
+                    return
                 self._voice_state = "transcribing"
             self._update_status(
                 state="TRANSCRIBING",
@@ -306,13 +435,17 @@ class Daemon:
             text = stt.transcribe(
                 wav,
                 language=self.voice_language,
-                cancel_event=self._voice_cancel_event,
+                cancel_event=job.cancel_event,
             )
             wav = b""
-            if self._voice_cancel_event.is_set():
-                cancelled = True
+            # Critical: discard results from cancelled/obsolete generations.
+            if not self._voice_is_current(job):
                 return
             text = (text or "").strip()
+            with self._voice_lock:
+                if self._voice_job is not job or job.cancelled or job.cancel_event.is_set():
+                    return
+                self._voice_state = "launching"
             self._update_status(
                 state="IDLE",
                 listening=False,
@@ -322,16 +455,32 @@ class Daemon:
             )
             self._push_overlay_voice()
             if text:
-                reply = self._start_session(
-                    text,
-                    mode="drive",
-                    capture_mode=default_capture_mode(),
-                )
-                if not reply.get("ok"):
-                    self._update_status(last_error=f"voice: {str(reply.get('error', 'do failed'))[:160]}")
+                # Hold _voice_lock across the final check + _start_session so a
+                # concurrent stop/cancel cannot invalidate between them; cancel's
+                # _abort_session stops any just-started session afterwards.
+                with self._voice_lock:
+                    if (
+                        self._voice_job is not job
+                        or job.cancelled
+                        or job.cancel_event.is_set()
+                    ):
+                        return
+                    reply = self._start_session(
+                        text,
+                        mode="drive",
+                        capture_mode=default_capture_mode(),
+                    )
+                if not self._voice_is_current(job):
+                    # A cancel raced after session creation: stop handler also
+                    # calls _abort_session; don't touch status/last_error.
+                    pass
+                elif not reply.get("ok"):
+                    self._update_status(
+                        last_error=f"voice: {str(reply.get('error', 'do failed'))[:160]}"
+                    )
                     self._push_overlay_voice()
         except Exception as exc:  # noqa: BLE001
-            if cancelled or self._voice_cancel_event.is_set():
+            if not self._voice_is_current(job):
                 return
             if isinstance(exc, (AudioError, STTError)):
                 msg = str(exc)[:160]
@@ -351,11 +500,9 @@ class Daemon:
                 except Exception:
                     pass
             with self._voice_lock:
-                if self._recorder is recorder:
-                    self._recorder = None
-                self._voice_state = "idle"
-                if self._voice_thread is threading.current_thread():
-                    self._voice_thread = None
+                if self._voice_job is job:
+                    self._voice_job = None
+                    self._voice_state = "idle"
 
     # --- status / state callbacks ---
     def _update_status(self, **fields) -> None:
@@ -404,6 +551,10 @@ class Daemon:
         timeout: float | None = None,
         cancel_event=None,
     ) -> bool:
+        try:
+            self._ensure_overlay()
+        except Exception:
+            pass
         pending = PendingConfirm(
             question=question,
             reason=reason,
@@ -732,7 +883,7 @@ class Daemon:
         cmd = req.get("cmd")
         if cmd == "status":
             self._cleanup_finished_session()
-            self._update_status(overlay=_overlay_state())
+            self._update_status(overlay="running" if self._overlay_is_running() else "stopped")
             snap = self._status_snapshot()
             return {
                 "ok": True,
@@ -780,6 +931,10 @@ class Daemon:
                     "daemon": "running",
                     "error": f"capture_mode must be one of {'|'.join(CAPTURE_MODES)}",
                 }
+            try:
+                self._ensure_overlay()
+            except Exception:
+                pass
             reply = self._start_session(
                 instruction.strip(), mode=mode, capture_mode=capture_mode
             )
@@ -837,6 +992,13 @@ class Daemon:
             return {"ok": True, "daemon": "running", "resumed": ok, **snap}
         if cmd == "hotkey":
             arg = req.get("arg")
+            if arg not in ("toggle", "mode"):
+                return {"ok": False, "daemon": "running", "error": "hotkey arg must be toggle|mode"}
+            try:
+                self._ensure_overlay()
+            except Exception:
+                pass
+            panel_state = None
             if arg == "mode":
                 if self._voice_active():
                     self._cancel_voice("mode_toggle")
@@ -864,11 +1026,13 @@ class Daemon:
                     except Exception:
                         resumed = False
                 if not resumed:
+                    panel_state = self._toggle_text_panel()
                     self._update_status(state="IDLE")
-            else:
-                return {"ok": False, "daemon": "running", "error": "hotkey arg must be toggle|mode"}
             snap = self._status_snapshot()
-            return {"ok": True, "daemon": "running", "hotkey": arg, **snap}
+            out = {"ok": True, "daemon": "running", "hotkey": arg, **snap}
+            if panel_state is not None:
+                out["panel"] = panel_state
+            return out
         return {"ok": False, "daemon": "running", "error": f"unknown cmd {cmd!r}"}
 
     # --- socket loop ---
@@ -900,6 +1064,10 @@ class Daemon:
     def serve_forever(self) -> int:
         srv = self._bind()
         self._start_human_input()
+        try:
+            self._ensure_overlay()
+        except Exception:
+            pass
         sel = selectors.DefaultSelector()
         sel.register(srv, selectors.EVENT_READ)
         old_int = signal.getsignal(signal.SIGINT)
@@ -983,11 +1151,19 @@ class Daemon:
                         server.stop()
                     except Exception:
                         pass
+            try:
+                self._stop_overlay_process()
+            except Exception:
+                pass
         return 0
 
     def stop(self) -> None:
         self._stop_event.set()
         self._abort_session("daemon_stop")
+        try:
+            self._stop_overlay_process()
+        except Exception:
+            pass
 
 
 # --- lock helper for `daemon --ensure` ---

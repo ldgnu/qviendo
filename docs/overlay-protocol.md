@@ -11,7 +11,7 @@ Mensajes: **una línea por mensaje** (`\n`). Las respuestas son una línea.
 | `ping` | `PONG` | Liveness del overlay |
 | `hide <seq>` | `ACK <seq>` / `ERR hide_timeout <seq>` | Handshake de captura: oculta HUD/panel/modal/anotaciones y hace sync del display antes del ACK |
 | `show` | `OK` / `ERR show_timeout` | Restaura superficies visibles (HUD, panel, modal activo, anotaciones vigentes) |
-| `status` | JSON de estado del overlay | `{"status","state","mode","hidden","layer_shell","annotations","confirm_active","listening"}` |
+| `status` | JSON de estado del overlay | `{"status","state","mode","hidden","backend","layer_shell","annotations_available","annotations","confirm_active","listening","panel_open"}` |
 
 `capture.py` exige `ACK <seq>`: si no llega, la captura se aborta y **no** se
 invoca `grim`. Si falla `ACK`/`show`, el error es `OverlayHandshakeError`.
@@ -44,11 +44,14 @@ Mientras hay un confirm activo no se acepta otro (responde `deny`).
 ### `state` (HUD)
 
 ```json
-{"cmd":"state","state":"THINKING","reason":null,"say":"Veo el formulario","active_model":"opencode-go/deepseek-v4.1-flash","instruction":"completar campo","actions":1,"model_calls":2}
+{"cmd":"state","state":"THINKING","reason":null,"say":"Veo el formulario","active_model":"opencode-go/deepseek-v4.1-flash","instruction":"completar campo","actions":1,"model_calls":2,"run_mode":"drive","capture_mode":"output","mode":"voice","listening":false,"transcribing":false,"transcript":""}
 ```
 
-Respuesta: `{"reply":"ok"}`. Campos opcionales; el overlay también consulta
-`status` del daemon por el socket de control cada ~350 ms.
+Respuesta: `{"reply":"ok"}`. Campos opcionales; `mode` ∈ `text|voice`,
+`listening`/`transcribing` booleanos y `transcript` (breve, máx 2000 chars) son
+solo estado en memoria (no se persisten en `sessions.jsonl`). El overlay también
+consulta `status` del daemon por el socket de control cada ~350 ms y refleja
+esos campos.
 
 ### `notify`
 
@@ -81,6 +84,17 @@ el mouse real) y desaparece sola al cumplirse `ttl_ms` (100..30000 ms).
 
 Respuesta: `{"reply":"ok"}`. Borra todas las anotaciones. También se acepta texto
 plano `clear` → `OK`.
+
+### `show_panel` / `hide_panel`
+
+```json
+{"cmd":"show_panel"}
+{"cmd":"hide_panel"}
+```
+
+Respuesta: `{"reply":"ok"}`. `show_panel` muestra HUD/panel y enfoca el entry de
+texto (usado por `hotkey toggle` en modo texto); `hide_panel` oculta el panel
+dejando el HUD visible. El segundo `toggle` en modo texto alterna a `hide_panel`.
 
 ### `hide_ui`
 
