@@ -6,10 +6,10 @@ Verifies on the live session:
   * real overlay starts, answers ping and legacy hide <seq> -> ACK / show;
   * GDK/cairo empty input regions applied to HUD+annotations and normal regions
     to panel+modal;
-  * pixel proof: baseline before overlay has 0 magenta pixels; a distinctive
-    magenta annotation is visible in direct `grim` (>0 pixels) and the frame
-    captured through `capture.py` (hide -> ACK -> grim -> show) has exactly 0
-    magenta pixels;
+  * pixel proof: baseline before overlay has 0 Hex-accent (#6bd586) pixels; a
+    distinctive green annotation is visible in direct `grim` (>0 pixels) and
+    the frame captured through `capture.py` (hide -> ACK -> grim -> show) has
+    exactly 0 accent pixels;
   * confirmation modal: visible (pixel diff while active), returns `timeout`
     with no answer, and returns `approve` / `deny` when our own modal receives
     synthetic keys y / n via wtype (never clicks user apps).
@@ -48,10 +48,11 @@ def _pixels(img: Image.Image):
 
 
 def _magenta_count(img: Image.Image) -> int:
+    """Count Hex accent green (#6bd586) pixels (name kept for report compat)."""
     rgb = img.convert("RGB")
     n = 0
     for r, g, b in _pixels(rgb):
-        if r > 170 and b > 170 and g < 110 and abs(r - b) < 90:
+        if abs(r - 107) <= 25 and abs(g - 213) <= 28 and abs(b - 134) <= 28:
             n += 1
     return n
 
@@ -184,7 +185,7 @@ def main() -> int:
             "hidden": st.get("hidden"),
         }
 
-        # Put a large magenta circle on the fullscreen annotation surface.
+        # Put a large Hex-green circle on the fullscreen annotation surface.
         ann = {
             "type": "annotate",
             "shape": "circle",

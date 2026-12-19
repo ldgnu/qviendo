@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Callable
 
 from .config import ensure_runtime_dir, overlay_socket_path
+from .theme import HEX_CSS, HEX_PALETTE, apply_theme, reset_theme_cache
 
 logger = logging.getLogger(__name__)
 
@@ -1050,11 +1051,18 @@ def run_overlay(
             self._last_poll_error = None
             self._last_status_hash = None
 
+            try:
+                apply_theme(Gtk, Gdk)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("no se pudo aplicar tema Hex: %s", type(exc).__name__)
+
             # --- HUD ---
             self.hud = Gtk.Window(application=app)
             self.panel = Gtk.Window(application=app)
             self.modal = Gtk.Window(application=app)
             self.annotation_window = Gtk.Window(application=app)
+            for _w in (self.hud, self.panel, self.modal, self.annotation_window):
+                _w.add_css_class("hex-window")
             self.hud.set_title("qviendo-overlay-hud" + (" — DEV" if dev else ""))
             self.panel.set_title("qviendo-overlay-panel" + (" — DEV" if dev else ""))
             self.modal.set_title("qviendo-overlay-modal" + (" — DEV" if dev else ""))
@@ -1070,36 +1078,49 @@ def run_overlay(
                     except Exception:
                         pass
 
-            self.hud_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-            self.hud_box.set_margin_top(8)
-            self.hud_box.set_margin_bottom(8)
-            self.hud_box.set_margin_start(12)
-            self.hud_box.set_margin_end(12)
+            self.hud_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            self.hud_box.add_css_class("hex-card")
+            self.hud_box.add_css_class("hex-hud")
+            hud_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.status_dot = Gtk.Label(label="●")
+            self.status_dot.add_css_class("hex-dot")
+            self.status_dot.add_css_class("hex-dot-idle")
             self.state_label = Gtk.Label(label="qviendo · IDLE")
-            self.state_label.add_css_class("title-4")
+            self.state_label.add_css_class("hex-title")
+            self.model_label = Gtk.Label(label="")
+            self.model_label.add_css_class("hex-muted")
+            self.model_label.set_hexpand(True)
+            self.model_label.set_halign(Gtk.Align.END)
+            hud_header.append(self.status_dot)
+            hud_header.append(self.state_label)
+            hud_header.append(self.model_label)
+            self.hud_box.append(hud_header)
             self.say_label = Gtk.Label(label="")
+            self.say_label.add_css_class("hex-subtitle")
             self.say_label.set_wrap(True)
             self.say_label.set_max_width_chars(48)
             self.say_label.set_xalign(0.0)
-            self.model_label = Gtk.Label(label="modelo: —")
-            self.model_label.add_css_class("dim-label")
+            self.hud_box.append(self.say_label)
             self.instruction_label = Gtk.Label(label="")
+            self.instruction_label.add_css_class("hex-muted")
             self.instruction_label.set_wrap(True)
             self.instruction_label.set_max_width_chars(48)
             self.instruction_label.set_xalign(0.0)
+            self.hud_box.append(self.instruction_label)
             self.chip_label = Gtk.Label(label="modo: texto · voz: modo texto")
-            self.chip_label.add_css_class("dim-label")
+            self.chip_label.add_css_class("hex-chip")
+            self.chip_label.set_halign(Gtk.Align.START)
+            self.hud_box.append(self.chip_label)
             self.notice_label = Gtk.Label(label="")
-            self.notice_label.add_css_class("warning")
-            for w in (
-                self.state_label, self.say_label, self.model_label,
-                self.instruction_label, self.chip_label, self.notice_label,
-            ):
-                self.hud_box.append(w)
+            self.notice_label.add_css_class("hex-notice")
+            self.notice_label.set_wrap(True)
+            self.notice_label.set_max_width_chars(48)
+            self.notice_label.set_xalign(0.0)
+            self.hud_box.append(self.notice_label)
             holder_hud = self.hud_box
             if not use_layer_shell:
                 banner = Gtk.Label(label="GTK-X11 — sin layer-shell")
-                banner.add_css_class("warning")
+                banner.add_css_class("hex-banner")
                 wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 wrap.append(banner)
                 wrap.append(self.hud_box)
@@ -1107,90 +1128,100 @@ def run_overlay(
             self.hud.set_child(holder_hud)
             self.hud_box.set_can_target(False)
             for w in (
-                self.state_label, self.say_label, self.model_label,
+                self.status_dot, self.state_label, self.say_label, self.model_label,
                 self.instruction_label, self.chip_label, self.notice_label,
             ):
                 w.set_can_target(False)
 
             # --- interactive panel ---
-            panel_outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            panel_outer.set_margin_top(8)
-            panel_outer.set_margin_bottom(8)
-            panel_outer.set_margin_start(10)
-            panel_outer.set_margin_end(10)
-            panel_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            self.entry = Gtk.Entry()
-            self.entry.set_placeholder_text("Escribí una instrucción… (Enter envía)")
-            self.entry.set_hexpand(True)
-            self.entry.set_width_chars(28)
-            self.entry.connect("activate", self._on_entry)
-            self.mode_button = Gtk.Button(label="Modo: texto")
-            self.mode_button.connect("clicked", self._on_mode)
-            self.stop_button = Gtk.Button(label="Stop")
-            self.stop_button.add_css_class("destructive-action")
-            self.stop_button.connect("clicked", self._on_stop)
-            panel_box.append(self.entry)
-            panel_box.append(self.mode_button)
-            panel_box.append(self.stop_button)
+            self.panel_root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            self.panel_root.add_css_class("hex-card")
+            self.panel_root.add_css_class("hex-panel")
             panel_status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            self.panel_state_label = Gtk.Label(label="estado: IDLE")
+            self.panel_state_label = Gtk.Label(label="IDLE")
+            self.panel_state_label.add_css_class("hex-title")
             self.voice_label = Gtk.Label(label="🎙 voz: modo texto")
-            self.voice_label.add_css_class("dim-label")
+            self.voice_label.add_css_class("hex-muted")
             self.panel_msg_label = Gtk.Label(label="")
-            self.panel_msg_label.add_css_class("dim-label")
+            self.panel_msg_label.add_css_class("hex-muted")
             self.panel_msg_label.set_hexpand(True)
             self.panel_msg_label.set_xalign(1.0)
             panel_status_row.append(self.panel_state_label)
             panel_status_row.append(self.voice_label)
             panel_status_row.append(self.panel_msg_label)
-            panel_outer.append(panel_box)
-            panel_outer.append(panel_status_row)
-            holder_panel = panel_outer
+            self.panel_root.append(panel_status_row)
+            self.entry = Gtk.Entry()
+            self.entry.add_css_class("hex-entry")
+            self.entry.set_placeholder_text("Escribí una instrucción… (Enter envía)")
+            self.entry.set_hexpand(True)
+            self.entry.set_width_chars(36)
+            self.entry.connect("activate", self._on_entry)
+            self.panel_root.append(self.entry)
+            self.panel_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.mode_button = Gtk.Button(label="Modo: texto")
+            self.mode_button.add_css_class("hex-button")
+            self.mode_button.add_css_class("hex-chip-button")
+            self.mode_button.connect("clicked", self._on_mode)
+            self.stop_button = Gtk.Button(label="Stop")
+            self.stop_button.add_css_class("hex-button")
+            self.stop_button.add_css_class("hex-stop")
+            self.stop_button.connect("clicked", self._on_stop)
+            panel_spacer = Gtk.Box()
+            panel_spacer.set_hexpand(True)
+            self.panel_box.append(self.mode_button)
+            self.panel_box.append(panel_spacer)
+            self.panel_box.append(self.stop_button)
+            self.panel_root.append(self.panel_box)
+            holder_panel = self.panel_root
             if not use_layer_shell:
                 banner2 = Gtk.Label(label="GTK-X11 — sin layer-shell")
-                banner2.add_css_class("warning")
+                banner2.add_css_class("hex-banner")
                 wrap2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 wrap2.append(banner2)
-                wrap2.append(panel_outer)
+                wrap2.append(self.panel_root)
                 holder_panel = wrap2
             self.panel.set_child(holder_panel)
-            self.panel.set_default_size(560, 86)
-            self.hud.set_default_size(360, 96)
+            self.panel.set_default_size(480, 150)
+            self.hud.set_default_size(380, 84)
             # Escape must NOT trigger stop/double-Esc here: leave it unbound.
             esc = Gtk.EventControllerKey()
             esc.connect("key-pressed", self._on_panel_key)
 
             # --- confirmation modal ---
-            modal_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            modal_box.set_margin_top(18)
-            modal_box.set_margin_bottom(18)
-            modal_box.set_margin_start(20)
-            modal_box.set_margin_end(20)
+            modal_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            modal_box.add_css_class("hex-card")
+            modal_box.add_css_class("hex-modal")
             modal_title = Gtk.Label(label="Confirmación requerida")
-            modal_title.add_css_class("title-2")
+            modal_title.add_css_class("hex-title")
+            modal_title.set_xalign(0.0)
             self.modal_question = Gtk.Label(label="")
+            self.modal_question.add_css_class("hex-subtitle")
             self.modal_question.set_wrap(True)
             self.modal_question.set_max_width_chars(56)
             self.modal_question.set_xalign(0.0)
             self.modal_reason = Gtk.Label(label="")
+            self.modal_reason.add_css_class("hex-muted")
             self.modal_reason.set_wrap(True)
             self.modal_reason.set_max_width_chars(56)
             self.modal_reason.set_xalign(0.0)
-            self.modal_reason.add_css_class("dim-label")
             self.modal_proposed = Gtk.Label(label="")
+            self.modal_proposed.add_css_class("hex-proposed")
             self.modal_proposed.set_wrap(True)
             self.modal_proposed.set_max_width_chars(56)
             self.modal_proposed.set_xalign(0.0)
             self.modal_proposed.set_selectable(True)
             self.modal_countdown = Gtk.Label(label="30 s")
-            self.modal_countdown.add_css_class("warning")
+            self.modal_countdown.add_css_class("hex-countdown")
+            self.modal_countdown.set_xalign(0.0)
             modal_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             modal_buttons.set_halign(Gtk.Align.END)
             self.deny_button = Gtk.Button(label="Denegar")
-            self.deny_button.add_css_class("destructive-action")
+            self.deny_button.add_css_class("hex-button")
+            self.deny_button.add_css_class("hex-deny")
             self.deny_button.connect("clicked", lambda _b: self._resolve_confirm("deny"))
             self.approve_button = Gtk.Button(label="Aprobar")
-            self.approve_button.add_css_class("suggested-action")
+            self.approve_button.add_css_class("hex-button")
+            self.approve_button.add_css_class("hex-approve")
             self.approve_button.connect("clicked", lambda _b: self._resolve_confirm("approve"))
             modal_buttons.append(self.deny_button)
             modal_buttons.append(self.approve_button)
@@ -1203,13 +1234,13 @@ def run_overlay(
             holder_modal = modal_box
             if not use_layer_shell:
                 b3 = Gtk.Label(label="GTK-X11 — sin layer-shell")
-                b3.add_css_class("warning")
+                b3.add_css_class("hex-banner")
                 w3 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 w3.append(b3)
                 w3.append(modal_box)
                 holder_modal = w3
             self.modal.set_child(holder_modal)
-            self.modal.set_default_size(560, 280)
+            self.modal.set_default_size(540, 300)
             self.modal.set_visible(False)
             modal_keys = Gtk.EventControllerKey()
             modal_keys.connect("key-pressed", self._on_modal_key)
@@ -1224,18 +1255,7 @@ def run_overlay(
             self.annotation_window.set_child(self.canvas)
             self.annotation_window.add_css_class("qviendo-annotations")
             self.annotation_window.set_visible(False)
-            try:
-                provider = Gtk.CssProvider()
-                provider.load_from_data(
-                    b".qviendo-annotations, .qviendo-annotations > * { background-color: transparent; }"
-                )
-                Gtk.StyleContext.add_provider_for_display(
-                    Gdk.Display.get_default(),
-                    provider,
-                    Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
-                )
-            except Exception:
-                pass
+            self._update_status_dot()
             self.panel.add_controller(esc)
 
             if use_layer_shell:
@@ -1269,9 +1289,9 @@ def run_overlay(
                     exclusive_zone=-1,
                 )
             else:
-                self.hud.set_default_size(360, 96)
-                self.panel.set_default_size(560, 86)
-                self.modal.set_default_size(560, 280)
+                self.hud.set_default_size(380, 84)
+                self.panel.set_default_size(480, 150)
+                self.modal.set_default_size(540, 300)
                 if self.annotations_available:
                     try:
                         self.annotation_window.fullscreen()
@@ -1429,6 +1449,32 @@ def run_overlay(
 
             threading.Thread(target=call, name="qviendo-panel-mode", daemon=True).start()
 
+        def _update_status_dot(self) -> None:
+            dot = getattr(self, "status_dot", None)
+            if dot is None:
+                return
+            for cls in ("hex-dot-active", "hex-dot-idle", "hex-dot-paused", "hex-dot-error"):
+                try:
+                    dot.remove_css_class(cls)
+                except Exception:
+                    pass
+            active_states = {
+                "LISTENING", "TRANSCRIBING", "THINKING", "EXECUTING",
+                "OBSERVING", "STARTING", "WAITING_CONFIRM",
+            }
+            if self._listening or self._transcribing or self.state in active_states:
+                cls = "hex-dot-active"
+            elif self.state in ("PAUSED_HUMAN", "PAUSED"):
+                cls = "hex-dot-paused"
+            elif self.state in ("ABORTED",) or bool(getattr(self, "last_error", None)):
+                cls = "hex-dot-error"
+            else:
+                cls = "hex-dot-idle"
+            try:
+                dot.add_css_class(cls)
+            except Exception:
+                pass
+
         def _update_voice_label(self) -> None:
             shown = self._mode_display.get(self.mode, self.mode)
             if self.state in ("PAUSED_HUMAN", "PAUSED"):
@@ -1484,11 +1530,13 @@ def run_overlay(
                         self.notice_text = hint
                         self.notice_label.set_text("aviso: " + hint)
                         self.panel_msg_label.set_text(hint)
+                        self.notice_label.add_css_class("hex-notice-paused")
                         self._paused_hint_active = True
                     elif self._paused_hint_active:
                         self.notice_text = ""
                         self.notice_label.set_text("")
                         self.panel_msg_label.set_text("")
+                        self.notice_label.remove_css_class("hex-notice-paused")
                         self._paused_hint_active = False
                     self._update_voice_label()
                 if "say" in payload:
@@ -1515,6 +1563,7 @@ def run_overlay(
                         f"instrucción: {self.instruction_text}" if self.instruction_text else ""
                     )
                 self._update_voice_label()
+                self._update_status_dot()
                 return False
 
             GLib.idle_add(apply)
@@ -1615,10 +1664,37 @@ def run_overlay(
                 self.annotation_window.set_visible(False)
             return True
 
+        @staticmethod
+        def _hex_rgba(hex_color: str, alpha: float = 1.0):
+            h = hex_color.lstrip("#")
+            return (int(h[0:2], 16) / 255.0, int(h[2:4], 16) / 255.0, int(h[4:6], 16) / 255.0, alpha)
+
+        def _draw_label_box(self, cr, label: str, x: float, y: float) -> None:
+            if not label:
+                return
+            cr.set_font_size(13.0)
+            ext = cr.text_extents(label)
+            pad_x, pad_y = 8.0, 5.0
+            bx = x - pad_x
+            by = y + ext.y_bearing - pad_y
+            bw = ext.x_advance + pad_x * 2
+            bh = ext.height + pad_y * 2
+            cr.set_source_rgba(*self._hex_rgba(HEX_PALETTE["bg"], 0.96))
+            cr.rectangle(bx, by, bw, bh)
+            cr.fill()
+            cr.set_source_rgba(*self._hex_rgba(HEX_PALETTE["border"], 1.0))
+            cr.set_line_width(1.0)
+            cr.rectangle(bx, by, bw, bh)
+            cr.stroke()
+            cr.set_source_rgba(*self._hex_rgba(HEX_PALETTE["text"], 1.0))
+            cr.move_to(x, y)
+            cr.show_text(label)
+
         def _draw_annotations(self, area, cr, width, height) -> None:
             items = self.annotations.active()
             if not items:
                 return
+            accent = self._hex_rgba(HEX_PALETTE["accent"], 0.98)
             for it in items:
                 sx = 1.0
                 sy = 1.0
@@ -1629,8 +1705,8 @@ def run_overlay(
                 x = it["x"] * sx
                 y = it["y"] * sy
                 cr.save()
-                cr.set_source_rgba(1.0, 0.0, 1.0, 0.95)  # distinctive magenta
-                cr.set_line_width(5.0)
+                cr.set_source_rgba(*accent)
+                cr.set_line_width(3.5)
                 shape = it.get("shape")
                 if shape == "circle":
                     r = max(4.0, it.get("r", 24) * sx)
@@ -1643,18 +1719,14 @@ def run_overlay(
                     cr.move_to(x, y)
                     cr.line_to(tx, ty)
                     cr.stroke()
-                    cr.arc(tx, ty, 7.0, 0, 2 * 3.141592653589793)
+                    cr.arc(tx, ty, 6.0, 0, 2 * 3.141592653589793)
                     cr.fill()
                 elif shape == "text":
-                    cr.set_font_size(20.0)
                     lab = it.get("label") or "texto"
-                    cr.move_to(x, y)
-                    cr.show_text(lab)
+                    self._draw_label_box(cr, lab, x, y + 14)
                 label = it.get("label") or ""
                 if label and shape != "text":
-                    cr.set_font_size(16.0)
-                    cr.move_to(x + 8, max(16, y - 8))
-                    cr.show_text(label)
+                    self._draw_label_box(cr, label, x + 12, max(24, y - 18))
                 cr.restore()
 
         # --- confirmation modal (blocking from caller's point of view) ---
@@ -2000,6 +2072,8 @@ def run_overlay(
 
 __all__ = [
     "AnnotationStore",
+    "HEX_CSS",
+    "HEX_PALETTE",
     "LAYER_SHELL_INSTRUCTION",
     "OverlayClient",
     "OverlayCommandServer",
@@ -2008,7 +2082,9 @@ __all__ = [
     "OverlayUnavailable",
     "annotations_available_for",
     "check_overlay",
+    "apply_theme",
     "detect_window_backend",
+    "reset_theme_cache",
     "select_overlay_backend",
     "run_overlay",
 ]

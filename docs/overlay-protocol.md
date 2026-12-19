@@ -1,5 +1,18 @@
 # Protocolo del socket de overlay (`overlay.sock`)
 
+## Estética Hex (tema oscuro)
+
+El overlay usa un tema inspirado en Hex 3.5.2 (`src/qviendo/theme.py`): fondo
+`#161616`, deep `#080808`, hover/selección `#2e2e2e`, bordes `#282828`, botones
+`#242424`, texto `#fafafa`/`#b7b7b7`/`#808080`, acento verde `#6bd586` y alerta
+discreta `#d97772`; tipografía `Inter, Cantarell, "DejaVu Sans", sans-serif`,
+esquinas 12px. Ventanas transparentes (layer-shell) con cards redondeadas; HUD
+compacta con punto de estado (verde activo/escuchando/transcribiendo, gris
+IDLE), panel oscuro con entry `#080808` y borde foco verde, modal oscuro con
+Aprobar verde y Denegar `#242424`, aviso de pausa `#242424`/`#b7b7b7`, y
+anotaciones verdes `#6bd586` con label box oscuro. El CSS se aplica una vez por
+display y pisa el tema GTK por defecto.
+
 Socket Unix `AF_UNIX`/`SOCK_STREAM` en `$XDG_RUNTIME_DIR/qviendo/overlay.sock`
 (override: `QVIENDO_OVERLAY_SOCK` o `qviendo overlay --socket`), permisos `0600`.
 Mensajes: **una línea por mensaje** (`\n`). Las respuestas son una línea.
