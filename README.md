@@ -48,7 +48,9 @@ Subcomandos v1b:
 - `qviendo stop` — kill switch vía socket del daemon (aborta la sesión activa <200 ms).
 - `qviendo confirm approve|deny` — responde la confirmación pendiente (WAITING_CONFIRM).
 - `qviendo resume` — reanuda una sesión PAUSED_HUMAN.
-- `qviendo hotkey toggle|mode` — hotkey vía socket (stub v1a).
+- `qviendo hotkey toggle|mode` — hotkey vía socket: en modo texto `toggle` reanuda/kill como antes; en modo voz `toggle` inicia/detiene grabación push-to-talk y al detener transcribe y lanza `do` automáticamente. `mode` alterna `text|voice` y lo persiste en `$XDG_STATE_HOME/qviendo/voice_mode.json`.
+- `qviendo transcribe <archivo.wav>` — transcribe un WAV 16 kHz mono con Groq (`whisper-large-v3`) sin ejecutar acciones.
+- `qviendo listen [--max-secs 20] [--no-voice-secs 5] [--silence-secs 0.8] [--run]` — graba del micrófono en RAM (auto-silencio/máx 20s; Ctrl-C corta), transcribe y muestra el texto; `--run` lo manda como `do` al daemon.
 - `qviendo daemon [--ensure]` — daemon de sesión/control (socket `$XDG_RUNTIME_DIR/qviendo/control.sock`).
 - `qviendo overlay --check` — chequea GTK4 + Gtk4LayerShell y reporta qué falta.
 - `qviendo overlay [--dev]` — overlay skeleton; `--dev` usa ventana GTK4 normal claramente
@@ -56,6 +58,13 @@ Subcomandos v1b:
 
 Cerebro: server OpenCode dedicado con data dir privado y limpieza por turno; ver
 `docs/opencode-privacy.md`.
+
+## Voz (STT Groq + push-to-talk)
+
+- **Hotkey en qwertywm/River**: `Control+Alt+d` alterna modo texto/voz (persistente y reflejado en overlay). En modo voz, `Control+space` inicia la grabación (`Escuchando…` en overlay/estado) y un segundo `Control+space` (o auto-silencio tras 0.8 s de silencio, o máximo 20 s) corta, transcribe con Groq `whisper-large-v3` y lanza automáticamente la instrucción `do`. `qviendo stop`, doble Esc o SIGTERM cancelan grabación/transcripción y terminan `pw-record`. En modo texto `Control+space` conserva el comportamiento anterior (resume/IDLE).
+- **Captura**: `pw-record --rate 16000 --channels 1 --format s16 -` a stdout en RAM; WAV 16 kHz mono s16 armado en memoria; nunca se escriben archivos de audio ni se persiste el transcript en `sessions.jsonl`. VAD simple por RMS: aborta si no hay voz en 5 s, corta tras 0.8 s de silencio luego de voz, tope 20 s.
+- **STT**: `GroqSTT` (`https://api.groq.com/openai/v1/audio/transcriptions`, `model=whisper-large-v3`, `language=es`, `response_format=json`, `temperature=0`), multipart desde memoria, timeout 60 s, reintento único cancelable en 429/5xx, sin reintento en 401/403, errores sin filtrar la key. Key: env `GROQ_API_KEY` o archivo `~/.config/groq/api_key` (0600 ideal; nunca se imprime/loguea). Otros adapters (`freellmapi`, `qwen`, `opencode-audio`, `opencode-voice`) quedan dormidos con estado `disabled`/`not_configured` y razón.
+- **CLI de prueba**: `qviendo listen` (grabar+transcribir; `--run` envía `do`) y `qviendo transcribe arch.wav`. Limitaciones: falta benchmark completo de 40 frases y prueba manual con mic real; el cancelar durante el POST HTTP en curso depende del timeout (el backoff sí es cancelable).
 
 ## Entorno gráfico (River/qwertywm, Sway, i3/X11)
 
@@ -109,6 +118,8 @@ Los frames de pantalla se envían al modelo/provider de tu suscripción opencode
 (`opencode-go/deepseek-v4.1-flash`); ver check `data_destination` en doctor.
 Notas opcionales por app en `~/.config/qviendo/apps.json`
 (`{"<app_id>": "nota"}`, prefijo `app*` soportado) se inyectan al prompt sólo si
-coincide la app enfocada y nunca se loguean en `sessions.jsonl`. El smoke real del overlay (`scripts/smoke_overlay.py`) corre en River
+coincide la app enfocada y nunca se loguean en `sessions.jsonl`. El audio de voz se graba
+sólo en RAM (`pw-record` stdout) y el transcript no se persiste en `sessions.jsonl`
+(status/overlay breve en memoria). El smoke real del overlay (`scripts/smoke_overlay.py`) corre en River
 con `wtype` para el modal; ver `docs/opencode-p0.md` para hallazgos del spike P0 de
 opencode y `docs/wm-setup.md` para River/qwertywm.

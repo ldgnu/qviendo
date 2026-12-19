@@ -94,6 +94,12 @@ class FakeSession:
 class TestControlDaemon(unittest.TestCase):
     def _start_daemon(self, mode="wait_stop", *, allow_no_evdev=True, enable_human_input=False):
         td = tempfile.TemporaryDirectory()
+        env_patch = mock.patch.dict(
+            os.environ,
+            {"XDG_STATE_HOME": td.name, "XDG_CONFIG_HOME": td.name},
+            clear=False,
+        )
+        env_patch.start()
         sock = Path(td.name) / "control.sock"
         created = []
 
@@ -125,6 +131,7 @@ class TestControlDaemon(unittest.TestCase):
         def cleanup():
             daemon._stop_event.set()
             thread.join(timeout=1.5)
+            env_patch.stop()
             td.cleanup()
 
         return daemon, sock, created, cleanup

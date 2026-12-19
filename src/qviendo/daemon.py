@@ -22,17 +22,22 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .audio import AudioError, AudioRecorder
 from .config import (
     CAPTURE_MODES,
     SESSION_MODES,
     control_socket_path,
+    default_capture_mode,
     ensure_runtime_dir,
+    load_voice_mode,
     overlay_socket_path,
     runtime_dir,
+    save_voice_mode,
 )
 from .control import ControlUnavailable, request_daemon
 from .overlay import OverlayClient
 from .state import RuntimeStatus
+from .stt import STTError, get_stt
 
 
 def is_running(timeout: float = 0.4) -> bool:
@@ -72,6 +77,13 @@ class Daemon:
         repo_root: str | Path | None = None,
         session_limits=None,
         overlay_client=None,
+        recorder_factory=None,
+        stt=None,
+        stt_factory=None,
+        voice_max_seconds: float = 20.0,
+        voice_no_voice_seconds: float = 5.0,
+        voice_silence_seconds: float = 0.8,
+        voice_language: str = "es",
     ) -> None:
         self.sock_path = Path(sock_path) if sock_path else control_socket_path()
         self._overlay_client = overlay_client
@@ -80,7 +92,18 @@ class Daemon:
         self.allow_no_evdev = bool(allow_no_evdev)
         self.repo_root = Path(repo_root) if repo_root else Path(__file__).resolve().parents[2]
         self.session_limits = session_limits
-        self.status = RuntimeStatus(pid=os.getpid(), overlay=_overlay_state())
+        self._recorder_factory = recorder_factory
+        self._stt = stt
+        self._stt_factory = stt_factory
+        self.voice_max_seconds = float(voice_max_seconds)
+        self.voice_no_voice_seconds = float(voice_no_voice_seconds)
+        self.voice_silence_seconds = float(voice_silence_seconds)
+        self.voice_language = str(voice_language or "es")
+        self.status = RuntimeStatus(
+            pid=os.getpid(),
+            overlay=_overlay_state(),
+            mode=load_voice_mode(),
+        )
         self._status_lock = threading.Lock()
         self._lock = threading.Lock()
         self._session = None
@@ -95,6 +118,12 @@ class Daemon:
         self._human_input_ok = False
         self._human_input_reason = "not started"
         self._pending_abort_reason: str | None = None
+        self._voice_lock = threading.Lock()
+        self._voice_thread: threading.Thread | None = None
+        self._recorder = None
+        self._voice_state = "idle"  # idle | listening | transcribing
+        self._voice_stop_event = threading.Event()
+        self._voice_cancel_event = threading.Event()
 
     def is_running(self, timeout: float = 0.4) -> bool:
         """True if a daemon answers on THIS daemon's configured control socket."""
@@ -108,6 +137,225 @@ class Daemon:
         if self._overlay_client is not None:
             return self._overlay_client
         return OverlayClient(overlay_socket_path(), timeout=0.4)
+
+    # --- voice capture / STT ---
+    def _voice_active(self) -> bool:
+        with self._voice_lock:
+            return self._voice_state != "idle" or self._voice_thread is not None
+
+    def _make_recorder(self):
+        if self._recorder_factory is not None:
+            return self._recorder_factory()
+        return AudioRecorder(
+            max_seconds=self.voice_max_seconds,
+            no_voice_seconds=self.voice_no_voice_seconds,
+            silence_seconds=self.voice_silence_seconds,
+        )
+
+    def _get_stt(self):
+        if self._stt is not None:
+            return self._stt
+        if self._stt_factory is not None:
+            self._stt = self._stt_factory()
+        else:
+            self._stt = get_stt()
+        return self._stt
+
+    def _push_overlay_voice(self, **extra) -> None:
+        client = self._overlay_client
+        if client is None:
+            try:
+                client = self._overlay_client_or_default()
+            except Exception:
+                client = None
+        if client is None or not hasattr(client, "state"):
+            return
+        payload = {
+            "mode": self.status.mode,
+            "listening": bool(self.status.listening),
+            "transcribing": bool(self.status.transcribing),
+            "transcript": self.status.transcript or "",
+            "state": self.status.state,
+        }
+        payload.update(extra)
+        try:
+            client.state(timeout=0.2, **payload)
+        except Exception:
+            pass
+
+    def _cancel_voice(self, reason: str = "cancel") -> bool:
+        was_active = self._voice_active()
+        self._voice_cancel_event.set()
+        self._voice_stop_event.set()
+        with self._voice_lock:
+            rec = self._recorder
+            th = self._voice_thread
+        if rec is not None:
+            try:
+                rec.cancel()
+            except Exception:
+                pass
+        if th is not None and th is not threading.current_thread():
+            try:
+                th.join(timeout=2.0)
+            except Exception:
+                pass
+        with self._voice_lock:
+            self._recorder = None
+            self._voice_thread = None
+            self._voice_state = "idle"
+        if was_active:
+            fields = {
+                "listening": False,
+                "transcribing": False,
+                "last_error": f"voice: {reason}",
+            }
+            if self.status.state in ("LISTENING", "TRANSCRIBING"):
+                fields["state"] = "IDLE"
+            self._update_status(**fields)
+            self._push_overlay_voice()
+        return was_active
+
+    def _voice_toggle(self) -> dict:
+        with self._voice_lock:
+            vstate = self._voice_state
+        if vstate == "listening":
+            self._voice_stop_event.set()
+            return {"ok": True, "voice": "stop_requested", "listening": True}
+        if vstate == "transcribing":
+            return {"ok": False, "error": "transcribiendo; esperá o usá stop", "voice": "transcribing"}
+        # reject while an action session is active
+        self._cleanup_finished_session()
+        with self._lock:
+            sess = self._session
+            t = self._session_thread
+        if sess is not None and t is not None and t.is_alive():
+            return {"ok": False, "error": "session already running", "voice": "idle"}
+        self._voice_stop_event.clear()
+        self._voice_cancel_event.clear()
+        with self._voice_lock:
+            self._voice_state = "starting"
+        try:
+            recorder = self._make_recorder()
+            recorder.start()
+        except Exception as exc:  # noqa: BLE001
+            with self._voice_lock:
+                self._voice_state = "idle"
+                self._recorder = None
+            msg = str(exc)[:160] if isinstance(exc, (AudioError, STTError)) else type(exc).__name__
+            self._update_status(
+                listening=False,
+                transcribing=False,
+                last_error=f"voice: {msg}",
+            )
+            self._push_overlay_voice()
+            return {"ok": False, "error": msg, "voice": "idle"}
+        with self._voice_lock:
+            self._recorder = recorder
+            self._voice_state = "listening"
+        self._update_status(
+            state="LISTENING",
+            mode="voice",
+            listening=True,
+            transcribing=False,
+            transcript=None,
+            last_error=None,
+        )
+        self._push_overlay_voice()
+        th = threading.Thread(
+            target=self._voice_worker, args=(recorder,), name="qviendo-voice", daemon=True
+        )
+        with self._voice_lock:
+            self._voice_thread = th
+        th.start()
+        return {"ok": True, "voice": "listening", "listening": True}
+
+    def _voice_worker(self, recorder) -> None:
+        cancelled = False
+        stopped_ok = False
+        try:
+            while True:
+                if self._voice_cancel_event.is_set():
+                    cancelled = True
+                    recorder.cancel()
+                    return
+                if self._voice_stop_event.is_set():
+                    break
+                if recorder.wait(0.05):
+                    break
+            if self._voice_cancel_event.is_set():
+                cancelled = True
+                recorder.cancel()
+                return
+            wav = recorder.stop()
+            stopped_ok = True
+            if self._voice_cancel_event.is_set():
+                cancelled = True
+                return
+            with self._voice_lock:
+                self._voice_state = "transcribing"
+            self._update_status(
+                state="TRANSCRIBING",
+                listening=False,
+                transcribing=True,
+                transcript=None,
+                last_error=None,
+            )
+            self._push_overlay_voice()
+            stt = self._get_stt()
+            text = stt.transcribe(
+                wav,
+                language=self.voice_language,
+                cancel_event=self._voice_cancel_event,
+            )
+            wav = b""
+            if self._voice_cancel_event.is_set():
+                cancelled = True
+                return
+            text = (text or "").strip()
+            self._update_status(
+                state="IDLE",
+                listening=False,
+                transcribing=False,
+                transcript=text[:2000] or None,
+                last_error=None if text else "voice: transcripción vacía",
+            )
+            self._push_overlay_voice()
+            if text:
+                reply = self._start_session(
+                    text,
+                    mode="drive",
+                    capture_mode=default_capture_mode(),
+                )
+                if not reply.get("ok"):
+                    self._update_status(last_error=f"voice: {str(reply.get('error', 'do failed'))[:160]}")
+                    self._push_overlay_voice()
+        except Exception as exc:  # noqa: BLE001
+            if cancelled or self._voice_cancel_event.is_set():
+                return
+            if isinstance(exc, (AudioError, STTError)):
+                msg = str(exc)[:160]
+            else:
+                msg = type(exc).__name__
+            self._update_status(
+                state="IDLE",
+                listening=False,
+                transcribing=False,
+                last_error=f"voice: {msg}",
+            )
+            self._push_overlay_voice()
+        finally:
+            if not stopped_ok:
+                try:
+                    recorder.cancel()
+                except Exception:
+                    pass
+            with self._voice_lock:
+                if self._recorder is recorder:
+                    self._recorder = None
+                self._voice_state = "idle"
+                if self._voice_thread is threading.current_thread():
+                    self._voice_thread = None
 
     # --- status / state callbacks ---
     def _update_status(self, **fields) -> None:
@@ -382,6 +630,7 @@ class Daemon:
                 self._session_thread = None
 
     def _abort_session(self, reason: str) -> bool:
+        self._cancel_voice(reason)
         with self._lock:
             sess = self._session
         self._cancel_pending_confirm()
@@ -539,9 +788,16 @@ class Daemon:
             reply.setdefault("capture_mode", capture_mode)
             return reply
         if cmd == "stop":
+            voice_cancelled = self._cancel_voice("control_stop")
             stopped = self._abort_session("control_stop")
             snap = self._status_snapshot()
-            return {"ok": True, "daemon": "running", "stopped": stopped, **snap}
+            return {
+                "ok": True,
+                "daemon": "running",
+                "stopped": stopped,
+                "voice_cancelled": bool(voice_cancelled),
+                **snap,
+            }
         if cmd == "confirm":
             with self._lock:
                 pending_now = self._pending_confirm
@@ -582,8 +838,23 @@ class Daemon:
         if cmd == "hotkey":
             arg = req.get("arg")
             if arg == "mode":
-                self._update_status(mode="voice" if self.status.mode == "text" else "text")
+                if self._voice_active():
+                    self._cancel_voice("mode_toggle")
+                new_mode = "voice" if self.status.mode == "text" else "text"
+                self._update_status(mode=new_mode)
+                save_voice_mode(new_mode)
+                if self.status.state in ("LISTENING", "TRANSCRIBING"):
+                    self._update_status(state="IDLE")
+                self._push_overlay_voice()
             elif arg == "toggle":
+                if self.status.mode == "voice":
+                    result = self._voice_toggle()
+                    snap = self._status_snapshot()
+                    out = {"ok": bool(result.get("ok")), "daemon": "running", "hotkey": arg, **snap}
+                    out["voice"] = result.get("voice")
+                    if result.get("error"):
+                        out["error"] = result.get("error")
+                    return out
                 with self._lock:
                     sess = self._session
                 resumed = False

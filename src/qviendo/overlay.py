@@ -626,6 +626,14 @@ class OverlayCommandServer(threading.Thread):
             out["run_mode"] = self._clean_str(obj.get("run_mode"), 32)
         if "capture_mode" in obj:
             out["capture_mode"] = self._clean_str(obj.get("capture_mode"), 16)
+        if "mode" in obj:
+            out["mode"] = self._clean_str(obj.get("mode"), 16)
+        for key in ("listening", "transcribing"):
+            if key in obj:
+                if isinstance(obj.get(key), bool):
+                    out[key] = bool(obj.get(key))
+        if "transcript" in obj:
+            out["transcript"] = self._clean_str(obj.get("transcript"), 2000)
         for key in ("actions", "model_calls"):
             if key in obj:
                 v = obj.get(key)
@@ -1012,6 +1020,8 @@ def run_overlay(
             self._active_confirm: dict | None = None
             self._mode_display = {"text": "texto", "voice": "voz"}
             self._listening = False
+            self._transcribing = False
+            self.transcript_text = ""
             self._last_poll_error = None
             self._last_status_hash = None
 
@@ -1052,7 +1062,7 @@ def run_overlay(
             self.instruction_label.set_wrap(True)
             self.instruction_label.set_max_width_chars(48)
             self.instruction_label.set_xalign(0.0)
-            self.chip_label = Gtk.Label(label="modo: texto · voz: stub v2")
+            self.chip_label = Gtk.Label(label="modo: texto · voz: modo texto")
             self.chip_label.add_css_class("dim-label")
             self.notice_label = Gtk.Label(label="")
             self.notice_label.add_css_class("warning")
@@ -1099,7 +1109,7 @@ def run_overlay(
             panel_box.append(self.stop_button)
             panel_status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             self.panel_state_label = Gtk.Label(label="estado: IDLE")
-            self.voice_label = Gtk.Label(label="🎙 voz: stub v2 (no escucha)")
+            self.voice_label = Gtk.Label(label="🎙 voz: modo texto")
             self.voice_label.add_css_class("dim-label")
             self.panel_msg_label = Gtk.Label(label="")
             self.panel_msg_label.add_css_class("dim-label")
@@ -1366,19 +1376,46 @@ def run_overlay(
 
         def _set_panel_msg(self, msg: str) -> bool:
             self.panel_msg_label.set_text(msg)
-            self.chip_label.set_text(f"modo: {self._mode_display.get(self.mode, self.mode)} · voz: stub v2")
+            self._update_voice_label()
+            return False
+
+        def _apply_mode(self, mode: str) -> bool:
+            self.mode = mode if mode in ("text", "voice") else "text"
+            shown = self._mode_display.get(self.mode, self.mode)
+            self.mode_button.set_label(f"Modo: {shown}")
+            self._update_voice_label()
             return False
 
         def _on_mode(self, _button) -> None:
-            self.mode = "voice" if self.mode == "text" else "text"
-            shown = self._mode_display.get(self.mode, self.mode)
-            self.mode_button.set_label(f"Modo: {shown}")
-            self.chip_label.set_text(f"modo: {shown} · voz: stub v2")
-            self._update_voice_label()
+            def call():
+                from .control import ControlUnavailable, request_daemon
+
+                try:
+                    reply = request_daemon("hotkey", arg="mode", timeout=1.0)
+                    mode = reply.get("mode") if isinstance(reply, dict) else None
+                    if mode not in ("text", "voice"):
+                        mode = "voice" if self.mode == "text" else "text"
+                    GLib.idle_add(self._apply_mode, mode)
+                except ControlUnavailable:
+                    GLib.idle_add(
+                        self._apply_mode,
+                        "voice" if self.mode == "text" else "text",
+                    )
+
+            threading.Thread(target=call, name="qviendo-panel-mode", daemon=True).start()
 
         def _update_voice_label(self) -> None:
-            state = "escuchando (stub v2)" if self._listening else "stub v2 (no escucha)"
-            self.voice_label.set_text(f"🎙 voz: {state}")
+            shown = self._mode_display.get(self.mode, self.mode)
+            if self._transcribing:
+                vstate = "transcribiendo…"
+            elif self._listening:
+                vstate = "escuchando…"
+            elif self.mode == "voice":
+                vstate = "lista (Ctrl+Space)"
+            else:
+                vstate = "modo texto (Ctrl+Alt+d)"
+            self.voice_label.set_text(f"🎙 voz: {vstate}")
+            self.chip_label.set_text(f"modo: {shown} · voz: {vstate}")
 
         def _on_stop(self, _button) -> None:
             self.panel_msg_label.set_text("STOP…")
@@ -1416,6 +1453,18 @@ def run_overlay(
                 if "say" in payload:
                     self.say_text = str(payload.get("say") or "")
                     self.say_label.set_text(self.say_text[:300])
+                if "mode" in payload and payload.get("mode") in ("text", "voice"):
+                    self.mode = str(payload.get("mode"))
+                    shown = self._mode_display.get(self.mode, self.mode)
+                    self.mode_button.set_label(f"Modo: {shown}")
+                if "listening" in payload:
+                    self._listening = bool(payload.get("listening"))
+                if "transcribing" in payload:
+                    self._transcribing = bool(payload.get("transcribing"))
+                if "transcript" in payload:
+                    self.transcript_text = str(payload.get("transcript") or "")[:2000]
+                    if self.transcript_text:
+                        self.say_label.set_text(f"🎙 {self.transcript_text[:250]}")
                 if "active_model" in payload:
                     self.model_text = str(payload.get("active_model") or "")
                     self.model_label.set_text(f"modelo: {self.model_text or '—'}")
@@ -1424,6 +1473,7 @@ def run_overlay(
                     self.instruction_label.set_text(
                         f"instrucción: {self.instruction_text}" if self.instruction_text else ""
                     )
+                self._update_voice_label()
                 return False
 
             GLib.idle_add(apply)
@@ -1451,6 +1501,10 @@ def run_overlay(
                         fields = {
                             "state": snap.get("state") or "IDLE",
                             "active_model": snap.get("active_model"),
+                            "mode": snap.get("mode"),
+                            "listening": snap.get("listening"),
+                            "transcribing": snap.get("transcribing"),
+                            "transcript": snap.get("transcript"),
                         }
                         h = json.dumps(fields, sort_keys=True)
                         if h != self._last_status_hash:
