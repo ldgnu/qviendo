@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import subprocess
 import threading
@@ -40,7 +41,7 @@ from .actions import ActionValidationError, validate_envelope
 from .brain.base import BrainProtocolError
 from .capture import CapturedFrame, capture_frame
 from .compositor import window_context as _compositor_window_context
-from .config import overlay_socket_path, state_dir
+from .config import CAPTURE_MODES, SESSION_MODES, overlay_socket_path, state_dir
 from .overlay import OverlayClient
 from .policy import decide as policy_decide
 from .state import SessionState
@@ -105,7 +106,7 @@ def focused_window_context(timeout: float = 1.0) -> dict:
     """
     return _compositor_window_context(timeout=timeout)
 
-def _default_capture(seq: int) -> CapturedFrame:
+def _default_capture(seq: int, capture_mode: str = "output") -> CapturedFrame:
     client = OverlayClient(overlay_socket_path(), timeout=1.0)
     has_overlay = False
     try:
@@ -120,6 +121,7 @@ def _default_capture(seq: int) -> CapturedFrame:
         require_overlay=has_overlay,
         seq=seq,
         window_context=window_ctx,
+        capture_mode=capture_mode,
     )
 
 
@@ -141,11 +143,21 @@ class SessionController:
         clock: Callable[[], float] | None = None,
         sleep: Callable[[float], None] | None = None,
         pass_context_extra: dict | None = None,
+        mode: str = "drive",
+        capture_mode: str = "output",
     ) -> None:
+        if mode not in SESSION_MODES:
+            raise ValueError(f"invalid session mode: {mode!r} (expected drive|dry-run|guide)")
+        if capture_mode not in CAPTURE_MODES:
+            capture_mode = "output"
         self.instruction = instruction
         self.brain = brain
         self.executor = executor
-        self.capture_fn = capture_fn or _default_capture
+        self.mode = mode
+        self.capture_mode = capture_mode
+        self.capture_fn = capture_fn or (
+            lambda seq: _default_capture(seq, capture_mode=self.capture_mode)
+        )
         self.window_context_fn = window_context_fn or focused_window_context
         self.confirm_cb = confirm_cb
         self.overlay_client = overlay_client
@@ -196,6 +208,8 @@ class SessionController:
             "instruction": str(self.instruction or "")[:160],
             "actions": self.actions_executed,
             "model_calls": self.model_calls,
+            "run_mode": self.mode,
+            "capture_mode": self.capture_mode,
         }
         payload.update(extra)
         try:
@@ -222,10 +236,11 @@ class SessionController:
         client = self.overlay_client
         if client is None:
             return
-        try:
-            client.clear(timeout=0.2)
-        except Exception:
-            pass
+        if self.mode == "drive":
+            try:
+                client.clear(timeout=0.2)
+            except Exception:
+                pass
         try:
             client.show(timeout=0.3)
         except Exception:
@@ -245,6 +260,8 @@ class SessionController:
             "model_calls": self.model_calls,
             "active_model": getattr(self.brain, "active_model", None),
             "last_error": self.last_error,
+            "run_mode": self.mode,
+            "capture_mode": self.capture_mode,
         }
         try:
             self.logger.write({"event": "state", **info})
@@ -268,6 +285,8 @@ class SessionController:
                 "active_model": getattr(self.brain, "active_model", None),
                 "last_error": self.last_error,
                 "consecutive_errors": self.consecutive_errors,
+                "run_mode": self.mode,
+                "capture_mode": self.capture_mode,
             }
 
     def is_running(self) -> bool:
@@ -317,6 +336,8 @@ class SessionController:
                         "model_calls": self.model_calls,
                         "active_model": getattr(self.brain, "active_model", None),
                         "last_error": self.last_error,
+                        "run_mode": self.mode,
+                        "capture_mode": self.capture_mode,
                     },
                 )
             except Exception:
@@ -388,7 +409,11 @@ class SessionController:
         finally:
             self._running = False
             try:
-                self._hide_overlay_end()
+                keep = (
+                    self.mode in ("dry-run", "guide")
+                    and self.state == SessionState.DONE
+                )
+                self._hide_overlay_end(keep_annotations=keep)
             except Exception:
                 pass
             self._log_end()
@@ -414,6 +439,8 @@ class SessionController:
                     "model_calls": self.model_calls,
                     "duration_ms": elapsed_ms,
                     "active_model": getattr(self.brain, "active_model", None),
+                    "run_mode": self.mode,
+                    "capture_mode": self.capture_mode,
                 }
             )
         except Exception:
@@ -449,6 +476,9 @@ class SessionController:
         while True:
             if self.abort_event.is_set():
                 return SessionState.ABORTED, self.reason or "stopped"
+            if self.mode in ("dry-run", "guide") and self._seq >= 1:
+                # Preview modes are single-turn: never recapture/loop on errors.
+                return SessionState.ABORTED, self.mode.replace("-", "_") + "_failed"
             limit_hit = self._check_time_limits()
             if limit_hit is not None:
                 return limit_hit
@@ -566,6 +596,8 @@ class SessionController:
             self._say = str(env_valid.get("say") or "")
             self._log_turn(env_valid, frame)
             self._push_overlay_state()
+            if self.mode in ("dry-run", "guide"):
+                return self._handle_preview_actions(actions, frame)
             # Wait: if brain returned any actions, clear pause request already handled
             final = self._process_actions(actions, frame)
             if final is not None:
@@ -628,6 +660,14 @@ class SessionController:
                 "model_calls": self.model_calls,
             },
         }
+        try:
+            from .userconfig import note_for_app
+
+            note = note_for_app(window.get("app_id"))
+            if note:
+                state["app_note"] = note
+        except Exception:
+            pass
         from .brain.base import BrainRequest
 
         return BrainRequest(
@@ -672,6 +712,8 @@ class SessionController:
                     "action_types": [a.get("type") for a in envelope.get("actions") or []],
                     "active_model": getattr(self.brain, "active_model", None),
                     "repair_used": bool(getattr(self.brain, "last_repair_used", False)),
+                    "run_mode": self.mode,
+                    "capture_mode": self.capture_mode,
                 }
             )
         except Exception:
@@ -787,6 +829,156 @@ class SessionController:
                 context["prev_action_window"] = context["window_id"]
         return context
 
+    def _annotate_desktop(self, annotation: dict, frame: CapturedFrame) -> bool:
+        """Send an annotation already mapped to global desktop pixels.
+
+        Coordinates are scaled with the same frame→desktop mapping as actions
+        (``frame_width/height=None`` tells the overlay to draw at those desktop
+        pixels without scaling again).
+        """
+        if self.overlay_client is None:
+            return False
+        scaled = self._scale_action_to_desktop(annotation, frame)
+        try:
+            return bool(
+                self.overlay_client.annotate(
+                    scaled, frame_width=None, frame_height=None, timeout=0.2
+                )
+            )
+        except TypeError:
+            try:
+                return bool(self.overlay_client.annotate(scaled))
+            except Exception:
+                return False
+        except Exception:
+            return False
+
+    @staticmethod
+    def _preview_annotation(action: dict, label: str) -> dict | None:
+        if not isinstance(action, dict):
+            return None
+        atype = action.get("type")
+        lab = str(label or "haría")[:78]
+        if atype in ("click", "double_click", "right_click"):
+            return {
+                "type": "annotate",
+                "shape": "circle",
+                "x": action["x"],
+                "y": action["y"],
+                "r": 28,
+                "label": lab[:80],
+                "ttl_ms": 5000,
+            }
+        if atype == "drag":
+            src = action.get("from") or [0, 0]
+            dst = action.get("to") or [0, 0]
+            return {
+                "type": "annotate",
+                "shape": "arrow",
+                "x": src[0],
+                "y": src[1],
+                "to": [dst[0], dst[1]],
+                "label": lab[:80],
+                "ttl_ms": 5000,
+            }
+        if atype == "scroll":
+            return {
+                "type": "annotate",
+                "shape": "circle",
+                "x": action["x"],
+                "y": action["y"],
+                "r": 24,
+                "label": lab[:80],
+                "ttl_ms": 5000,
+            }
+        if atype == "type_text":
+            return {
+                "type": "annotate",
+                "shape": "text",
+                "x": 24,
+                "y": 48,
+                "label": (lab + ": " + str(action.get("text", ""))[:40])[:80],
+                "ttl_ms": 5000,
+            }
+        if atype == "press_key":
+            return {
+                "type": "annotate",
+                "shape": "text",
+                "x": 24,
+                "y": 72,
+                "label": (lab + ": " + str(action.get("keys", ""))[:50])[:80],
+                "ttl_ms": 5000,
+            }
+        return None
+
+    def _handle_preview_actions(
+        self, actions: list[dict], frame: CapturedFrame
+    ) -> tuple[SessionState, str | None]:
+        """dry-run/guide: validate+policy+annotate once, execute nothing."""
+        prev_type: str | None = None
+        summaries: list[str] = []
+        for action in actions:
+            if self.abort_event.is_set():
+                return SessionState.ABORTED, self.reason or "stopped"
+            atype = action.get("type")
+            if atype == "done":
+                self._action_result(action, ok=True, status="preview_done")
+                summaries.append("done")
+                prev_type = atype
+                continue
+            context = self._context_for(prev_type)
+            if atype == "annotate":
+                sent = self._annotate_desktop(action, frame)
+                self._action_result(
+                    action,
+                    ok=True,
+                    status="annotate_overlay_sent" if sent else "annotate_overlay_only",
+                )
+                prev_type = atype
+                continue
+            decision = policy_decide(action, context)
+            if decision.denied:
+                status = "preview_denied_by_policy"
+                label = "denegada por policy"
+                ok = False
+                err = "; ".join(decision.reasons)
+            elif decision.needs_confirm or atype == "ask_confirm":
+                status = "preview_requires_confirm"
+                label = "requeriría confirmación"
+                ok = True
+                err = None
+            else:
+                status = "preview_guide" if self.mode == "guide" else "preview_proposed"
+                label = "guía" if self.mode == "guide" else "haría"
+                ok = True
+                err = None
+            target_action = action
+            if atype == "ask_confirm":
+                proposed = action.get("proposed")
+                target_action = proposed if isinstance(proposed, dict) else action
+                q = str(action.get("question") or "").strip()[:40]
+                if q:
+                    label = (label + ": " + q)[:78]
+            ann = self._preview_annotation(target_action, label)
+            sent = self._annotate_desktop(ann, frame) if ann is not None else False
+            self._action_result(action, ok=ok, status=status, error=err)
+            desc = atype or "?"
+            if atype == "type_text":
+                desc += f" {str(action.get('text', ''))[:20]!r}"
+            elif atype == "press_key":
+                desc += f" {action.get('keys')}"
+            summaries.append(f"{label} {desc}" + ("" if ann is None else ("" if sent else " (sin overlay)")))
+            prev_type = atype
+        summary_text = "; ".join(summaries)[:1200]
+        if self.mode == "guide":
+            prefix = "Guía (no ejecuto): "
+        else:
+            prefix = "dry-run (no ejecuto): "
+        base = self._say.strip()
+        self._say = ((base + " · " if base else "") + prefix + summary_text)[:2000]
+        self._push_overlay_state()
+        return SessionState.DONE, self.mode.replace("-", "_") + "_done"
+
     def _process_actions(self, actions: list[dict], frame: CapturedFrame) -> tuple[SessionState, str] | None:
         prev_type: str | None = None
         for action in actions:
@@ -803,24 +995,7 @@ class SessionController:
                 return SessionState.DONE, "limit_actions"
             context = self._context_for(prev_type)
             if atype == "annotate":
-                sent = False
-                if self.overlay_client is not None:
-                    try:
-                        sent = bool(
-                            self.overlay_client.annotate(
-                                action,
-                                frame_width=frame.width,
-                                frame_height=frame.height,
-                                timeout=0.2,
-                            )
-                        )
-                    except TypeError:
-                        try:
-                            sent = bool(self.overlay_client.annotate(action))
-                        except Exception:
-                            sent = False
-                    except Exception:
-                        sent = False
+                sent = self._annotate_desktop(action, frame)
                 prev_type = atype
                 self._action_result(
                     action,
@@ -1049,7 +1224,12 @@ class SessionController:
                 rect.get("width"),
                 rect.get("height"),
             )
-            if all(isinstance(v, (int, float)) and not isinstance(v, bool) and v == v for v in (rx, ry, rw, rh)):
+            if all(
+                isinstance(v, (int, float))
+                and not isinstance(v, bool)
+                and math.isfinite(float(v))
+                for v in (rx, ry, rw, rh)
+            ):
                 if float(rw) > 0 and float(rh) > 0:
                     base_x = float(rx)
                     base_y = float(ry)
@@ -1082,15 +1262,30 @@ class SessionController:
                         float(val[1]) * sy + base_y,
                     ]
             return out
+        if atype == "annotate":
+            out = dict(action)
+            if "x" in action and "y" in action:
+                out["x"] = float(action["x"]) * sx + base_x
+                out["y"] = float(action["y"]) * sy + base_y
+            val_to = action.get("to")
+            if isinstance(val_to, (list, tuple)) and len(val_to) == 2:
+                out["to"] = [
+                    float(val_to[0]) * sx + base_x,
+                    float(val_to[1]) * sy + base_y,
+                ]
+            if "r" in action and isinstance(action["r"], (int, float)) and not isinstance(action["r"], bool):
+                out["r"] = float(action["r"]) * ((sx + sy) / 2.0)
+            return out
         return action
 
-    def _hide_overlay_end(self) -> None:
+    def _hide_overlay_end(self, keep_annotations: bool = False) -> None:
         if self.overlay_client is None:
             return
-        try:
-            self.overlay_client.clear(timeout=0.2)
-        except Exception:
-            pass
+        if not keep_annotations:
+            try:
+                self.overlay_client.clear(timeout=0.2)
+            except Exception:
+                pass
         try:
             self.overlay_client.state(
                 state="IDLE", reason=None, say="", instruction="",
@@ -1099,6 +1294,16 @@ class SessionController:
             )
         except Exception:
             pass
+        if keep_annotations:
+            # Preview annotations must stay visible until their TTL expires
+            # (or until the next session/stop clears them). Hide only HUD/panel/modal.
+            hide_ui = getattr(self.overlay_client, "hide_ui", None)
+            if callable(hide_ui):
+                try:
+                    hide_ui(timeout=0.5)
+                except Exception:
+                    pass
+            return
         try:
             self.overlay_client.hide(9999, timeout=0.5)
         except Exception:

@@ -230,6 +230,131 @@ class TestDoctor(unittest.TestCase):
         self.assertNotIn("AT-SPI", res["instruction"])
 
 
+class TestDoctorSessions(unittest.TestCase):
+    def _ready(self, name, *a, **k):
+        return {"status": "ready", "required": True, "detail": {}, "instruction": None}
+
+    def test_detect_session_type_envs(self):
+        self.assertEqual(doctor.detect_session_type({"WAYLAND_DISPLAY": "wayland-1", "DISPLAY": ":0"}), "wayland")
+        self.assertEqual(doctor.detect_session_type({"XDG_SESSION_TYPE": "x11", "DISPLAY": ":0"}), "x11")
+        self.assertEqual(doctor.detect_session_type({"DISPLAY": ":0"}), "x11")
+        self.assertEqual(doctor.detect_session_type({"I3SOCK": "/tmp/i3"}), "x11")
+        self.assertEqual(doctor.detect_session_type({"XDG_SESSION_TYPE": "wayland"}), "wayland")
+
+    def test_run_doctor_i3_ready_without_grim_wtype_layer_shell(self):
+        with mock.patch.object(doctor, "detect_session_type", return_value="x11"):
+            with mock.patch.object(doctor, "_binary_check", side_effect=self._ready):
+                with mock.patch.object(doctor, "_x11_capture_check", return_value=self._ready("capture")):
+                    with mock.patch.object(doctor, "_xdotool_check", return_value=self._ready("xdotool")):
+                        with mock.patch.object(doctor, "_gtk_x11_overlay_check", return_value=self._ready("gtk-x11")):
+                            with mock.patch.object(doctor, "_compositor_check", return_value=self._ready("compositor")) as comp:
+                                with mock.patch.object(doctor, "_uinput_check", return_value=self._ready("uinput")):
+                                    with mock.patch.object(doctor, "_evdev_check", return_value=self._ready("evdev")):
+                                        with mock.patch.object(doctor, "_cul_check", return_value=self._ready("cul")):
+                                            with mock.patch.object(doctor, "_opencode_checks", return_value={}):
+                                                with mock.patch.object(doctor, "_opencode_loopback_check", return_value=self._ready("loop")):
+                                                    with mock.patch.object(doctor, "_opencode_dedicated_check", return_value=self._ready("ded")):
+                                                        with mock.patch.object(doctor, "_gpu_check", return_value=self._ready("gpu")):
+                                                            report = doctor.run_doctor()
+        self.assertEqual(report["overall"]["status"], "ready")
+        checks = report["checks"]
+        self.assertEqual(checks["session"]["detail"]["type"], "x11")
+        self.assertIn("x11_capture", checks)
+        self.assertIn("xdotool", checks)
+        self.assertIn("gtk_x11_overlay", checks)
+        self.assertIn("compositor", checks)
+        self.assertNotIn("grim", checks)
+        self.assertNotIn("wtype", checks)
+        self.assertNotIn("gtk4_layer_shell", checks)
+        comp.assert_called_with(session_type="x11")
+
+    def test_i3_missing_x11_capture_blocked_with_instruction(self):
+        with mock.patch.object(doctor.shutil, "which", return_value=None):
+            res = doctor._x11_capture_check()
+        self.assertEqual(res["status"], "blocked")
+        self.assertTrue(res["required"])
+        self.assertIn("ffmpeg", res["instruction"].lower())
+        self.assertIn("maim", res["instruction"].lower())
+
+        def blocked(name, *a, **k):
+            return {"status": "blocked", "required": True, "detail": {}, "instruction": "instalar captura X11"}
+
+        with mock.patch.object(doctor, "detect_session_type", return_value="x11"):
+            with mock.patch.object(doctor, "_binary_check", side_effect=self._ready):
+                with mock.patch.object(doctor, "_x11_capture_check", return_value=blocked("capture")):
+                    with mock.patch.object(doctor, "_xdotool_check", return_value=self._ready("xdotool")):
+                        with mock.patch.object(doctor, "_gtk_x11_overlay_check", return_value=self._ready("gtk-x11")):
+                            with mock.patch.object(doctor, "_compositor_check", return_value=self._ready("compositor")):
+                                with mock.patch.object(doctor, "_uinput_check", return_value=self._ready("uinput")):
+                                    with mock.patch.object(doctor, "_evdev_check", return_value=self._ready("evdev")):
+                                        with mock.patch.object(doctor, "_cul_check", return_value=self._ready("cul")):
+                                            with mock.patch.object(doctor, "_opencode_checks", return_value={}):
+                                                with mock.patch.object(doctor, "_opencode_loopback_check", return_value=self._ready("loop")):
+                                                    with mock.patch.object(doctor, "_opencode_dedicated_check", return_value=self._ready("ded")):
+                                                        with mock.patch.object(doctor, "_gpu_check", return_value=self._ready("gpu")):
+                                                            report = doctor.run_doctor()
+        self.assertEqual(report["overall"]["status"], "blocked")
+        self.assertIn("x11_capture", report["overall"]["blockers"])
+        self.assertTrue(report["overall"]["all_blockers_have_instructions"])
+
+    def test_compositor_x11_requires_i3_and_wayland_sway_ready(self):
+        i3_info = {
+            "compositor": "i3", "source": "i3-msg -t get_tree", "available": True,
+            "i3msg_present": True, "swaymsg_present": False,
+            "errors": [], "context": {
+                "app_id": "firefox", "window_title": "mail", "window_id": 555,
+                "workspace": "1", "monitor": "HDMI-1",
+                "geometry": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+                "output": {"name": "HDMI-1", "x": 0, "y": 0, "width": 1920, "height": 1080},
+                "screen_count": 1, "multiple_screens": False,
+            },
+        }
+        with mock.patch.object(doctor, "probe_compositor", return_value=i3_info):
+            res = doctor._compositor_check("x11")
+        self.assertEqual(res["status"], "ready")
+        self.assertEqual(res["detail"]["compositor"], "i3")
+        self.assertTrue(res["detail"]["i3msg_present"])
+        qwm_info = dict(i3_info, compositor="qwertywm", source="qwertywmctl get state")
+        with mock.patch.object(doctor, "probe_compositor", return_value=qwm_info):
+            res2 = doctor._compositor_check("x11")
+        self.assertEqual(res2["status"], "blocked")
+        self.assertIn("i3", res2["instruction"])
+        sway_info = {
+            "compositor": "sway", "source": "swaymsg -t get_tree", "available": True,
+            "swaymsg_present": True, "errors": [], "context": {
+                "app_id": "kitty", "window_title": "term", "monitor": "HDMI-A-1",
+                "output": {"name": "HDMI-A-1", "x": 0, "y": 0, "width": 1920, "height": 1080},
+                "screen_count": 1, "multiple_screens": False,
+            },
+        }
+        with mock.patch.object(doctor, "probe_compositor", return_value=sway_info):
+            res3 = doctor._compositor_check("wayland")
+        self.assertEqual(res3["status"], "ready")
+        self.assertEqual(res3["detail"]["compositor"], "sway")
+
+
+class TestDoctorDataDestination(unittest.TestCase):
+    def test_data_destination_informative_no_network_no_secrets(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": td}):
+                res = doctor._data_destination_check()
+        self.assertFalse(res["required"])
+        self.assertEqual(res["status"], "optional")
+        d = res["detail"]
+        self.assertEqual(d["provider"], "opencode-go")
+        self.assertEqual(d["model_ref"], "opencode-go/deepseek-v4.1-flash")
+        self.assertTrue(d["frames_leave_device"])
+        self.assertFalse(d["network_calls"])
+        self.assertIn("--private", d["private_capture_option"])
+        self.assertFalse(d["consent_recorded"])
+        self.assertEqual(d["consent_file"], str(Path(td) / "qviendo" / "consent.json"))
+        self.assertIn("opencode-go", res["instruction"])
+        self.assertIn("--private", res["instruction"])
+
+
 class TestDoctorCompositor(unittest.TestCase):
     def test_doctor_compositor_qwertywm_ready_without_swaymsg(self):
         info = {

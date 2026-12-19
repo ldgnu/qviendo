@@ -66,8 +66,11 @@ acepta texto plano `notify <tipo>` → `OK`.
 ```
 
 Respuesta: `{"reply":"ok"}`. `shape` ∈ `circle|arrow|text`; `arrow` usa `to:[x,y]`;
-`text` usa `label`. Las coordenadas se escalan de `frame_width x frame_height`
-al tamaño de la superficie. La anotación se dibuja sólo en overlay (nunca mueve
+`text` usa `label`. Si se envían `frame_width x frame_height`, las coordenadas se
+escalan al tamaño de la superficie; si son `null`/omitidos (uso actual de qviendo,
+que ya mapea las coords a píxeles globales del escritorio con
+`_scale_action_to_desktop`), se dibujan directo en píxeles de pantalla sin doble
+escalado. La anotación se dibuja sólo en overlay (nunca mueve
 el mouse real) y desaparece sola al cumplirse `ttl_ms` (100..30000 ms).
 
 ### `clear`
@@ -78,6 +81,16 @@ el mouse real) y desaparece sola al cumplirse `ttl_ms` (100..30000 ms).
 
 Respuesta: `{"reply":"ok"}`. Borra todas las anotaciones. También se acepta texto
 plano `clear` → `OK`.
+
+### `hide_ui`
+
+```json
+{"cmd":"hide_ui"}
+```
+
+Respuesta: `{"reply":"ok"}`. Oculta HUD/panel/modal pero **mantiene** las
+anotaciones visibles hasta su TTL. Lo usa el final de `--dry-run`/`--guide`
+para que el preview no desaparezca al instante; `stop()`/`clear` sí limpian todo.
 
 ## Cliente (`OverlayClient`)
 

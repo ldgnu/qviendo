@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from qviendo.brain.base import BrainCancelled, BrainProtocolError
@@ -134,7 +135,8 @@ def make_capture(frames):
 class TestSession(unittest.TestCase):
     def _make(self, td, instruction, brain, executor, *, frames=None, limits=None,
               confirm_cb=None, window=None, on_state=None, clock=None,
-              pass_context_extra=None, capture_fn=None, overlay_client=None):
+              pass_context_extra=None, capture_fn=None, overlay_client=None,
+              mode="drive", capture_mode="output"):
         log = SessionLog(Path(td) / "sessions.jsonl")
         sess = SessionController(
             instruction,
@@ -149,6 +151,8 @@ class TestSession(unittest.TestCase):
             on_state=on_state,
             clock=clock or time.monotonic,
             pass_context_extra=pass_context_extra,
+            mode=mode,
+            capture_mode=capture_mode,
         )
         return sess, log
 
@@ -728,13 +732,211 @@ class TestSession(unittest.TestCase):
             self.assertEqual(len(overlay.annotations), 1)
             ann, kwargs = overlay.annotations[0]
             self.assertEqual(ann["shape"], "circle")
-            self.assertEqual(kwargs.get("frame_width"), 640)
-            self.assertEqual(kwargs.get("frame_height"), 360)
+            self.assertEqual(ann["x"], 12.0)
+            self.assertEqual(ann["y"], 34.0)
+            self.assertIsNone(kwargs.get("frame_width"))
+            self.assertIsNone(kwargs.get("frame_height"))
             self.assertGreaterEqual(overlay.shown, 1)
             self.assertIn("annotate_overlay_sent", Path(log.path).read_text())
             self.assertIn(9999, overlay.hidden)
             self.assertGreaterEqual(overlay.cleared, 2)
             self.assertTrue(any(st.get("state") == "IDLE" for st in overlay.states))
+
+    class _RecordingOverlay:
+        def __init__(self):
+            self.annotations = []
+            self.states = []
+            self.shown = 0
+            self.hidden = []
+            self.cleared = 0
+            self.hide_ui_calls = 0
+
+        def annotate(self, action, **kwargs):
+            self.annotations.append((dict(action), dict(kwargs)))
+            return True
+
+        def state(self, **kwargs):
+            self.states.append(kwargs)
+            return True
+
+        def show(self, timeout=None):
+            self.shown += 1
+            return None
+
+        def clear(self, timeout=None):
+            self.cleared += 1
+            return True
+
+        def hide(self, seq, timeout=None):
+            self.hidden.append(seq)
+
+        def hide_ui(self, timeout=None):
+            self.hide_ui_calls += 1
+            return True
+
+    def _desktop_frame(self):
+        f = frame("A", width=1280, height=720)
+        f.orig_width = 1920
+        f.orig_height = 1080
+        f.output = "HDMI-A-1"
+        f.output_rect = {"x": 0, "y": 0, "width": 1920, "height": 1080}
+        return f
+
+    def test_dry_run_never_executes_confirms_or_loops_and_annotates(self):
+        with tempfile.TemporaryDirectory() as td:
+            overlay = self._RecordingOverlay()
+            confirm_calls = []
+            brain = FakeBrain([
+                env(
+                    {"type": "click", "x": 640, "y": 360},
+                    {"type": "type_text", "text": "Javier"},
+                    {"type": "press_key", "keys": "Return"},
+                )
+            ])
+            executor = FakeExecutor()
+            sess, log = self._make(
+                td, "escribí Javier", brain, executor,
+                frames=[self._desktop_frame()],
+                overlay_client=overlay,
+                confirm_cb=lambda *a, **k: confirm_calls.append((a, k)) or True,
+                mode="dry-run",
+            )
+            states = []
+            sess.on_state = lambda s, info: states.append((s, info))
+            final = sess.run()
+            self.assertEqual(final, "DONE")
+            self.assertEqual(sess.reason, "dry_run_done")
+            self.assertEqual(executor.actions, [])
+            self.assertEqual(sess.actions_executed, 0)
+            self.assertEqual(confirm_calls, [])
+            self.assertEqual(len(brain.calls), 1)
+            # scaled annotation circle for click (640,360)->(960,540)
+            circles = [a for a, _ in overlay.annotations if a.get("shape") == "circle"]
+            self.assertTrue(circles)
+            self.assertAlmostEqual(circles[0]["x"], 960.0)
+            self.assertAlmostEqual(circles[0]["y"], 540.0)
+            texts = [a for a, _ in overlay.annotations if a.get("shape") == "text"]
+            self.assertTrue(texts)
+            self.assertTrue(any("Javier" in a.get("label", "") for a in texts))
+            self.assertTrue(any("Return" in a.get("label", "") for a in texts))
+            # all annotations already desktop pixels -> no frame scaling kwargs
+            self.assertTrue(all(kw.get("frame_width") is None for _, kw in overlay.annotations))
+            raw = Path(log.path).read_text()
+            self.assertIn('"run_mode": "dry-run"', raw)
+            self.assertNotIn("Javier", raw)  # metadata-only log: no typed text
+            self.assertTrue(any(info.get("run_mode") == "dry-run" for _, info in states))
+            self.assertTrue(any(st.get("run_mode") == "dry-run" for st in overlay.states))
+            # preview never calls clear/hide: annotations stay until TTL/stop.
+            self.assertEqual(overlay.cleared, 0)
+            self.assertEqual(overlay.hidden, [])
+            self.assertGreaterEqual(overlay.hide_ui_calls, 1)
+
+    def test_guide_marks_sensitive_as_requires_confirm_without_confirm_or_exec(self):
+        with tempfile.TemporaryDirectory() as td:
+            overlay = self._RecordingOverlay()
+            confirm_calls = []
+            brain = FakeBrain([
+                env({"type": "click", "x": 100, "y": 200})
+            ])
+            executor = FakeExecutor()
+            sess, log = self._make(
+                td, "enviar", brain, executor,
+                frames=[self._desktop_frame()],
+                overlay_client=overlay,
+                confirm_cb=lambda *a, **k: confirm_calls.append((a, k)) or True,
+                window={"app_id": "browser", "window_title": "Enviar mensaje", "window_id": "w1"},
+                mode="guide",
+            )
+            final = sess.run()
+            self.assertEqual(final, "DONE")
+            self.assertEqual(sess.reason, "guide_done")
+            self.assertEqual(executor.actions, [])
+            self.assertEqual(confirm_calls, [])
+            self.assertEqual(len(brain.calls), 1)
+            raw = Path(log.path).read_text()
+            self.assertIn('"status": "preview_requires_confirm"', raw)
+            labels = [a.get("label", "") for a, _ in overlay.annotations]
+            self.assertTrue(any("confirmación" in lab for lab in labels))
+            self.assertTrue(any("Guía" in str(st.get("say", "")) or "requeriría" in str(st.get("say", "")) for st in overlay.states))
+            self.assertEqual(overlay.cleared, 0)
+            self.assertEqual(overlay.hidden, [])
+            self.assertGreaterEqual(overlay.hide_ui_calls, 1)
+
+    def test_app_note_injected_only_for_matching_app_and_not_logged(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "cfg"
+            (cfg / "qviendo").mkdir(parents=True)
+            note = "SECRET_APP_NOTE_HINT_XYZ"
+            (cfg / "qviendo" / "apps.json").write_text(
+                json.dumps({"browser": note, "firefox*": "prefix note"}), encoding="utf-8"
+            )
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(cfg)}):
+                overlay = self._RecordingOverlay()
+                brain = FakeBrain([DONE_ENV])
+                sess, log = self._make(
+                    td, "x", brain, FakeExecutor(),
+                    frames=[frame("A")],
+                    window={"app_id": "browser", "window_title": "Ventana", "window_id": "w1"},
+                    overlay_client=overlay,
+                )
+                self.assertEqual(sess.run(), "DONE")
+                self.assertEqual(brain.calls[0].state.get("app_note"), note)
+                self.assertNotIn(note, Path(log.path).read_text())
+                self.assertNotIn(note, json.dumps(overlay.states))
+                if hasattr(overlay.states[-1], "get"):
+                    pass
+                # mismatch: no note key
+                brain2 = FakeBrain([DONE_ENV])
+                sess2, _ = self._make(
+                    td, "x", brain2, FakeExecutor(),
+                    frames=[frame("B")],
+                    window={"app_id": "otherapp", "window_title": "Ventana", "window_id": "w2"},
+                )
+                self.assertEqual(sess2.run(), "DONE")
+                self.assertNotIn("app_note", brain2.calls[0].state)
+
+    def test_hide_overlay_end_keeps_annotations_only_in_preview_and_stop_clears(self):
+        with tempfile.TemporaryDirectory() as td:
+            overlay = self._RecordingOverlay()
+            sess, _ = self._make(td, "x", FakeBrain([DONE_ENV]), FakeExecutor(), overlay_client=overlay)
+            sess.mode = "dry-run"
+            sess._hide_overlay_end(keep_annotations=True)
+            self.assertEqual(overlay.cleared, 0)
+            self.assertEqual(overlay.hidden, [])
+            self.assertEqual(overlay.hide_ui_calls, 1)
+            self.assertEqual(overlay.states[-1]["state"], "IDLE")
+            # explicit/stop cleanup clears and hides everything
+            sess._hide_overlay_end(keep_annotations=False)
+            self.assertEqual(overlay.cleared, 1)
+            self.assertIn(9999, overlay.hidden)
+            # stop() path also clears annotations
+            before = overlay.cleared
+            sess.stop("test")
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and overlay.cleared == before:
+                time.sleep(0.01)
+            self.assertGreater(overlay.cleared, before)
+
+    def test_annotate_action_is_scaled_to_desktop_with_offset(self):
+        with tempfile.TemporaryDirectory() as td:
+            overlay = self._RecordingOverlay()
+            brain = FakeBrain([
+                env({"type": "annotate", "shape": "circle", "x": 640, "y": 360, "r": 20, "label": "aca", "ttl_ms": 900}),
+                DONE_ENV,
+            ])
+            f = self._desktop_frame()
+            f.output = "DP-3"
+            f.output_rect = {"x": 1920, "y": 0, "width": 1920, "height": 1080}
+            sess, _ = self._make(
+                td, "señalá", brain, FakeExecutor(),
+                frames=[f], overlay_client=overlay,
+            )
+            self.assertEqual(sess.run(), "DONE")
+            ann, kwargs = overlay.annotations[0]
+            self.assertAlmostEqual(ann["x"], 2880.0)
+            self.assertAlmostEqual(ann["y"], 540.0)
+            self.assertAlmostEqual(ann["r"], 30.0)
+            self.assertIsNone(kwargs.get("frame_width"))
 
     def test_scale_action_coordinates_from_frame_to_desktop(self):
         f = frame("A", width=1280, height=720)
@@ -793,6 +995,11 @@ class TestSession(unittest.TestCase):
         self.assertAlmostEqual(click["y"], 100 * (1920 / 720))
         same_text = {"type": "type_text", "text": "Javier"}
         self.assertIs(SessionController._scale_action_to_desktop(same_text, f), same_text)
+        # non-finite output_rect falls back to orig frame scale without offset
+        f.output_rect = {"x": float("nan"), "y": 0, "width": 1920, "height": 1080}
+        click_nan = SessionController._scale_action_to_desktop({"type": "click", "x": 100, "y": 100}, f)
+        self.assertAlmostEqual(click_nan["x"], 100 * (3000 / 1125))
+        self.assertTrue(__import__("math").isfinite(click_nan["y"]))
 
     def test_brain_protocol_error_pauses_immediately(self):
         with tempfile.TemporaryDirectory() as td:

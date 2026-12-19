@@ -12,8 +12,12 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import math
+import os
 import queue
+import re
+import shutil
 import subprocess
 import threading
 import time
@@ -26,6 +30,9 @@ from .overlay import OverlayClient, OverlayHandshakeError
 
 DEFAULT_LIMITS = FrameLimits()
 DEFAULT_OVERLAY_CONFIG = OverlayConfig()
+_OUTPUT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_DISPLAY_RE = re.compile(r"^[A-Za-z0-9._-]*:[0-9]+(\.[0-9]+)?$")
+logger = logging.getLogger(__name__)
 
 
 class CaptureError(RuntimeError):
@@ -47,6 +54,7 @@ class CapturedFrame:
     monitor: str | None = None
     output: str | None = None
     output_rect: dict | None = None
+    capture_mode: str = "output"
 
     @property
     def size(self) -> int:
@@ -64,6 +72,7 @@ class CapturedFrame:
             "monitor": self.monitor,
             "output": self.output,
             "output_rect": self.output_rect,
+            "capture_mode": self.capture_mode,
         }
 
 
@@ -149,6 +158,119 @@ def _valid_rect(raw) -> dict | None:
     }
 
 
+def _context_dict(window_context: dict | None) -> dict:
+    if isinstance(window_context, dict):
+        return window_context
+    if window_context is None:
+        try:
+            from .compositor import window_context as _compositor_context
+
+            value = _compositor_context(timeout=1.0)
+            return value if isinstance(value, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def detect_capture_backend(window_context: dict | None = None) -> str:
+    """Return ``wayland`` (grim) or ``x11`` (maim/ffmpeg x11grab)."""
+    ctx = _context_dict(window_context)
+    comp = str(ctx.get("compositor") or "").lower()
+    if comp == "i3":
+        return "x11"
+    if comp in ("qwertywm", "river", "sway"):
+        return "wayland"
+    session_type = str(os.environ.get("XDG_SESSION_TYPE", "")).lower()
+    if session_type == "x11" or os.environ.get("I3SOCK"):
+        return "x11"
+    if os.environ.get("WAYLAND_DISPLAY"):
+        return "wayland"
+    if os.environ.get("DISPLAY"):
+        return "x11"
+    return "wayland"
+
+
+def _x11_display() -> str:
+    display = str(os.environ.get("DISPLAY", "")).strip()
+    if not display or not _DISPLAY_RE.match(display):
+        raise CaptureError(
+            "DISPLAY inválido o ausente para captura X11; exportar DISPLAY=:0 (o :0.0)"
+        )
+    return display
+
+
+def _x11_tools() -> tuple[str | None, str | None]:
+    return shutil.which("maim"), shutil.which("ffmpeg")
+
+
+def _run_x11_capture(
+    rect: dict | None = None,
+    *,
+    timeout: float = 5.0,
+    backend: str | None = None,
+) -> bytes:
+    """Capture an X11 region (or root when rect is None) to PNG bytes via maim/ffmpeg."""
+    maim, ffmpeg = _x11_tools()
+    chosen = backend
+    if chosen not in ("maim", "ffmpeg"):
+        chosen = "maim" if maim else ("ffmpeg" if ffmpeg else None)
+    if not chosen:
+        raise CaptureError(
+            "captura X11 no disponible: instalar media-video/ffmpeg (x11grab) "
+            "o x11-misc/maim"
+        )
+    region = _valid_rect(rect)
+    if chosen == "maim":
+        cmd = [maim]
+        if region is not None:
+            g = (
+                f"{int(round(region['width']))}x{int(round(region['height']))}"
+                f"{int(round(region['x'])):+d}{int(round(region['y'])):+d}"
+            )
+            cmd += ["-g", g]
+        cmd.append("-")
+    else:
+        display = _x11_display()
+        cmd = [
+            ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "x11grab",
+        ]
+        if region is not None:
+            w = int(round(region["width"]))
+            h = int(round(region["height"]))
+            x = int(round(region["x"]))
+            y = int(round(region["y"]))
+            if w <= 0 or h <= 0:
+                raise CaptureError("región X11 inválida")
+            cmd += ["-video_size", f"{w}x{h}", "-i", f"{display}+{x},{y}"]
+        else:
+            cmd += ["-i", display]
+        cmd += ["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"]
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        name = "maim" if chosen == "maim" else "ffmpeg"
+        raise CaptureError(f"{name} not found") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise CaptureError(f"{chosen} timed out after {timeout}s") from exc
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", "replace").strip()
+        raise CaptureError(f"{chosen} failed ({proc.returncode}): {err[:300]}")
+    if not proc.stdout:
+        raise CaptureError(f"{chosen} returned no image data")
+    return proc.stdout
+
+
 def resolve_capture_target(
     window_context: dict | None = None,
     monitor: str | None = None,
@@ -172,6 +294,7 @@ def resolve_capture_target(
             ctx = value if isinstance(value, dict) else {}
         except Exception:
             ctx = {}
+    window_rect = _valid_rect(ctx.get("geometry")) if isinstance(ctx.get("geometry"), dict) else None
     outputs = [o for o in (ctx.get("outputs") or []) if isinstance(o, dict)]
     selected = ctx.get("window_output")
     if not isinstance(selected, dict):
@@ -182,8 +305,13 @@ def resolve_capture_target(
     if not isinstance(name, str) or not name:
         focused_name = ctx.get("focused_output")
         name = focused_name if isinstance(focused_name, str) and focused_name else None
-    if not name:
-        return {"output": None, "rect": None, "source": "grim-all-fallback"}
+    if not name or not isinstance(name, str) or not _OUTPUT_NAME_RE.match(name):
+        return {
+            "output": None,
+            "rect": None,
+            "window_rect": window_rect,
+            "source": "grim-all-fallback",
+        }
     rect = None
     for out in outputs:
         if out.get("name") == name:
@@ -194,10 +322,16 @@ def resolve_capture_target(
     if rect is None and isinstance(ctx.get("output"), dict) and ctx["output"].get("name") == name:
         rect = _valid_rect(ctx["output"])
     if rect is None:
-        return {"output": None, "rect": None, "source": "grim-all-fallback"}
+        return {
+            "output": None,
+            "rect": None,
+            "window_rect": window_rect,
+            "source": "grim-all-fallback",
+        }
     return {
         "output": name,
         "rect": rect,
+        "window_rect": window_rect,
         "source": ctx.get("source") or "compositor",
     }
 
@@ -209,6 +343,8 @@ def process_screenshot_bytes(
     *,
     output: str | None = None,
     output_rect: dict | None = None,
+    crop_rect: dict | None = None,
+    capture_mode: str = "output",
 ) -> CapturedFrame:
     """Convert raw PNG (from grim) to a downscaled in-memory JPEG frame."""
     lim = limits or DEFAULT_LIMITS
@@ -217,8 +353,23 @@ def process_screenshot_bytes(
     try:
         with Image.open(io.BytesIO(png_bytes)) as img:
             img.load()
+            crop = _valid_rect(crop_rect)
+            if crop is not None:
+                x0 = int(round(crop["x"]))
+                y0 = int(round(crop["y"]))
+                x1 = int(round(crop["x"] + crop["width"]))
+                y1 = int(round(crop["y"] + crop["height"]))
+                x0 = max(0, min(img.width, x0))
+                y0 = max(0, min(img.height, y0))
+                x1 = max(x0, min(img.width, x1))
+                y1 = max(y0, min(img.height, y1))
+                if x1 - x0 <= 0 or y1 - y0 <= 0:
+                    raise CaptureError("empty window crop")
+                img = img.crop((x0, y0, x1, y1))
             orig_w, orig_h = img.size
             resized = resize_for_model(img, lim.max_width, lim.max_height)
+    except CaptureError:
+        raise
     except Exception as exc:
         raise CaptureError(f"cannot decode screenshot: {exc}") from exc
     jpeg = encode_jpeg(resized, lim.jpeg_quality)
@@ -236,6 +387,7 @@ def process_screenshot_bytes(
         monitor=monitor if monitor is not None else output,
         output=output,
         output_rect=_valid_rect(output_rect),
+        capture_mode="window" if capture_mode == "window" else "output",
     )
 
 
@@ -275,12 +427,15 @@ def capture_with_overlay(
     show_timeout: float | None = None,
     require_overlay: bool = True,
     window_context: dict | None = None,
+    capture_mode: str = "output",
 ) -> CapturedFrame:
-    """Hide overlay (ACK required), capture focused output, always show again.
+    """Hide overlay (ACK required), capture focused output/window, show again.
 
-    Captures only the focused window's output via ``grim -o <output> -`` when
-    compositor metadata provides it; otherwise (or if ``grim -o`` fails) falls
-    back to full-desktop ``grim -``. All pixels stay in memory (no files).
+    Backend selection: Wayland (qwertywm/sway/river) uses ``grim -o``; X11 (i3)
+    uses ``maim`` if present, else ``ffmpeg`` x11grab. ``capture_mode="window"``
+    crops in RAM to the focused window geometry and records its global rect in
+    ``output_rect``. Falls back to output/full-desktop when geometry is missing
+    or invalid. No files are written (PNG -> JPEG in memory).
     """
     ov_cfg = DEFAULT_OVERLAY_CONFIG
     client = client or OverlayClient(
@@ -288,15 +443,112 @@ def capture_with_overlay(
     )
     hide_timeout = ov_cfg.hide_timeout_s if hide_timeout is None else hide_timeout
     show_timeout = ov_cfg.show_timeout_s if show_timeout is None else show_timeout
-    target = resolve_capture_target(window_context, monitor)
+    requested_mode = "window" if capture_mode == "window" else "output"
+    ctx = _context_dict(window_context)
+    backend = detect_capture_backend(ctx)
+    target = resolve_capture_target(ctx, monitor)
     output_name = target["output"]
     output_rect = target["rect"]
+    window_rect = target.get("window_rect")
+    capture_mode_used = "output"
+    crop_rect = None
+    capture_full = False
+    root_crop_rect = None
+    if requested_mode == "window":
+        if not isinstance(window_rect, dict):
+            raise CaptureError(
+                "capture_mode=window (--private) requiere geometría válida de la ventana "
+                "enfocada; no se permite fallback silencioso a escritorio completo"
+            )
+        if backend == "x11":
+            # X11 supports global region capture directly; no output rect needed.
+            output_rect = dict(window_rect)
+            crop_rect = None
+            capture_mode_used = "window"
+            root_crop_rect = dict(window_rect)
+        elif isinstance(output_rect, dict):
+            ox, oy = output_rect["x"], output_rect["y"]
+            ow, oh = output_rect["width"], output_rect["height"]
+            lx = window_rect["x"] - ox
+            ly = window_rect["y"] - oy
+            ix0 = max(0.0, lx)
+            iy0 = max(0.0, ly)
+            ix1 = min(ow, lx + window_rect["width"])
+            iy1 = min(oh, ly + window_rect["height"])
+            if ix1 - ix0 > 0 and iy1 - iy0 > 0:
+                crop_rect = {
+                    "x": ix0,
+                    "y": iy0,
+                    "width": ix1 - ix0,
+                    "height": iy1 - iy0,
+                }
+                output_rect = {
+                    "x": ox + ix0,
+                    "y": oy + iy0,
+                    "width": ix1 - ix0,
+                    "height": iy1 - iy0,
+                }
+                capture_mode_used = "window"
+            else:
+                raise CaptureError(
+                    "capture_mode=window: la ventana enfocada no intersecta el output capturado"
+                )
+        else:
+            # No output rect: capture full desktop and crop to window global rect.
+            crop_rect = dict(window_rect)
+            output_rect = dict(window_rect)
+            capture_mode_used = "window"
+            capture_full = True
+            root_crop_rect = dict(window_rect)
 
     if require_overlay:
         # Raises OverlayHandshakeError on timeout/missing ACK -> no capture.
         client.hide(seq, timeout=hide_timeout)
     try:
-        if output_name:
+        if backend == "x11":
+            if capture_mode_used == "window":
+                try:
+                    png = _run_x11_capture(output_rect)
+                    crop_rect = None
+                except CaptureError:
+                    logger.warning(
+                        "captura X11 de ventana falló; root capture + crop en RAM"
+                    )
+                    png = _run_x11_capture(None)
+                    crop_rect = dict(root_crop_rect or window_rect)
+                    output_rect = dict(window_rect)
+                    capture_mode_used = "window"
+            elif isinstance(output_rect, dict):
+                try:
+                    png = _run_x11_capture(output_rect)
+                except CaptureError:
+                    logger.warning("captura X11 de región falló; intentando root completo")
+                    png = _run_x11_capture(None)
+                    output_name = None
+                    output_rect = None
+                    crop_rect = None
+                    capture_mode_used = "output"
+            else:
+                png = _run_x11_capture(None)
+                crop_rect = None
+                capture_mode_used = "output"
+        elif capture_mode_used == "window":
+            if capture_full:
+                png = _run_grim(output=None)
+            elif output_name:
+                try:
+                    png = _run_grim(output=output_name)
+                except CaptureError:
+                    logger.warning(
+                        "grim -o falló en modo window; frame completo + crop global en RAM"
+                    )
+                    png = _run_grim(output=None)
+                    crop_rect = dict(root_crop_rect or window_rect)
+                    output_name = None
+            else:
+                png = _run_grim(output=None)
+                crop_rect = dict(root_crop_rect or window_rect)
+        elif output_name:
             try:
                 png = _run_grim(output=output_name)
             except CaptureError:
@@ -304,14 +556,20 @@ def capture_with_overlay(
                 png = _run_grim(output=None)
                 output_name = None
                 output_rect = None
+                crop_rect = None
+                capture_mode_used = "output"
         else:
             png = _run_grim(output=None)
+            crop_rect = None
+            capture_mode_used = "output"
         return process_screenshot_bytes(
             png,
             limits=limits,
             monitor=output_name,
             output=output_name,
             output_rect=output_rect,
+            crop_rect=crop_rect,
+            capture_mode=capture_mode_used,
         )
     finally:
         try:
@@ -319,7 +577,6 @@ def capture_with_overlay(
         except OverlayHandshakeError:
             # Best effort: the capture result/exception is more important; caller logs.
             pass
-
 
 def capture_frame(
     *,
@@ -329,6 +586,7 @@ def capture_frame(
     require_overlay: bool = True,
     seq: int = 1,
     window_context: dict | None = None,
+    capture_mode: str = "output",
 ) -> CapturedFrame:
     """Convenience entrypoint: capture with overlay handshake using default socket."""
     client = OverlayClient(overlay_socket or overlay_socket_path())
@@ -339,6 +597,7 @@ def capture_frame(
         limits=limits,
         require_overlay=require_overlay,
         window_context=window_context,
+        capture_mode=capture_mode,
     )
 
 
@@ -380,6 +639,7 @@ __all__ = [
     "OverlaySession",
     "capture_frame",
     "capture_with_overlay",
+    "detect_capture_backend",
     "encode_jpeg",
     "frame_signature",
     "process_screenshot_bytes",

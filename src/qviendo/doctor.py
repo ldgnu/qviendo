@@ -28,6 +28,22 @@ REQUIRED_BINARIES = {
 }
 
 
+def detect_session_type(env: dict | None = None) -> str:
+    """Best-effort Wayland vs X11 session detection (no subprocess)."""
+    src = os.environ if env is None else env
+    if str(src.get("XDG_SESSION_TYPE", "")).lower() == "x11":
+        return "x11"
+    if src.get("WAYLAND_DISPLAY") and "x11" not in str(src.get("GDK_BACKEND", "")).lower():
+        return "wayland"
+    if src.get("I3SOCK"):
+        return "x11"
+    if src.get("DISPLAY"):
+        return "x11"
+    if str(src.get("XDG_SESSION_TYPE", "")).lower() == "wayland":
+        return "wayland"
+    return "wayland"
+
+
 def _check(name: str, status: str, detail: dict | None = None, instruction: str | None = None, required: bool = True) -> dict:
     return {
         "status": status,
@@ -44,8 +60,8 @@ def _binary_check(binary: str, instruction: str) -> dict:
     return _check(binary, "blocked", {"found": False}, instruction)
 
 
-def _compositor_check() -> dict:
-    """Window/output context via qwertywmctl, swaymsg or CUL (not swaymsg-only)."""
+def _compositor_check(session_type: str = "wayland") -> dict:
+    """Window/output context via qwertywmctl, i3-msg, swaymsg or CUL."""
     errors: list[str] = []
     try:
         raw_info = probe_compositor(timeout=1.5)
@@ -76,14 +92,26 @@ def _compositor_check() -> dict:
         "available": available,
         "parseable": available,
         "qwertywmctl_present": info.get("qwertywmctl_present") is True,
+        "i3msg_present": info.get("i3msg_present") is True,
         "swaymsg_present": info.get("swaymsg_present") is True,
         "swaymsg_required": False,
+        "session_type": session_type,
         "focused_window": focused,
         "output": output if isinstance(output, dict) else None,
         "screen_count": ctx.get("screen_count") if isinstance(ctx.get("screen_count"), int) else None,
         "multiple_screens": ctx.get("multiple_screens") if isinstance(ctx.get("multiple_screens"), bool) else None,
         "errors": errors,
     }
+    if session_type == "x11":
+        if available and detail["compositor"] == "i3":
+            return _check("compositor", "ready", detail)
+        return _check(
+            "compositor",
+            "blocked",
+            detail,
+            "No se pudo obtener contexto de i3: verificar que i3 esté corriendo, "
+            "`I3SOCK` y `i3-msg -t get_tree` / `i3-msg -t get_outputs` respondan.",
+        )
     if available:
         return _check("compositor", "ready", detail)
     return _check(
@@ -91,9 +119,9 @@ def _compositor_check() -> dict:
         "blocked",
         detail,
         "No se pudo obtener contexto de ventana: verificar `qwertywmctl get state` "
-        "(qwertywm/River), `swaymsg -t get_tree` (Sway) o `computer-use-linux doctor` "
-        "(can_query_windows). En River sin qwertywmctl instalar qwertywm/weirctl; "
-        "swaymsg NO es requerido si qwertywmctl responde.",
+        "(qwertywm/River), `i3-msg -t get_tree` (i3), `swaymsg -t get_tree` (Sway) o "
+        "`computer-use-linux doctor` (can_query_windows). En River sin qwertywmctl "
+        "instalar qwertywm/weirctl; swaymsg NO es requerido si qwertywmctl responde.",
     )
 
 
@@ -156,6 +184,70 @@ def _evdev_check() -> dict:
             "ver plan §9.3); mientras tanto la pausa por input humano queda deshabilitada.",
         )
     return _check("evdev", "ready", detail)
+
+
+def _gtk_x11_overlay_check() -> dict:
+    from .overlay import check_overlay
+
+    info = check_overlay(backend="gtk-x11")
+    if info.get("ready"):
+        return _check(
+            "gtk_x11_overlay",
+            "ready",
+            {
+                "backend": "gtk-x11",
+                "gtk4": info.get("gtk4", {}).get("available"),
+                "gdkx11": info.get("gdkx11", {}).get("available"),
+            },
+        )
+    detail = {
+        "backend": "gtk-x11",
+        "gtk4": info.get("gtk4", {}).get("available"),
+        "gdkx11": info.get("gdkx11", {}).get("available"),
+        "missing": info.get("missing", []),
+        "errors": {
+            "gtk4": info.get("gtk4", {}).get("error"),
+            "gdkx11": info.get("gdkx11", {}).get("error"),
+        },
+    }
+    return _check(
+        "gtk_x11_overlay",
+        "blocked",
+        detail,
+        info.get("instruction") or "Instalar GTK4 con backend X11 (GdkX11).",
+    )
+
+
+def _x11_capture_check() -> dict:
+    maim = shutil.which("maim")
+    ffmpeg = shutil.which("ffmpeg")
+    detail = {
+        "maim_present": bool(maim),
+        "ffmpeg_present": bool(ffmpeg),
+        "tool": "maim" if maim else ("ffmpeg-x11grab" if ffmpeg else None),
+        "display_present": bool(os.environ.get("DISPLAY")),
+    }
+    if maim or ffmpeg:
+        return _check("x11_capture", "ready", detail)
+    return _check(
+        "x11_capture",
+        "blocked",
+        detail,
+        "Instalar captura X11: media-video/ffmpeg (con x11grab) o x11-misc/maim "
+        "(por ejemplo `emerge media-video/ffmpeg`).",
+    )
+
+
+def _xdotool_check() -> dict:
+    path = shutil.which("xdotool")
+    if path:
+        return _check("xdotool", "ready", {"found": True, "path": path})
+    return _check(
+        "xdotool",
+        "blocked",
+        {"found": False},
+        "Instalar x11-apps/xdotool para input/ventanas X11 con CUL (`emerge x11-apps/xdotool`).",
+    )
 
 
 def _gtk_layer_shell_check() -> dict:
@@ -570,6 +662,34 @@ def _opencode_dedicated_check() -> dict:
     )
 
 
+def _data_destination_check() -> dict:
+    """Informational privacy/data-destination check (no network calls)."""
+    from .userconfig import consent_accepted, consent_path
+
+    detail = {
+        "provider": PRIMARY_PROVIDER,
+        "model": PRIMARY_MODEL,
+        "model_ref": f"{PRIMARY_PROVIDER}/{PRIMARY_MODEL}",
+        "destination": "suscripción opencode-go configurada en OpenCode",
+        "frames_leave_device": True,
+        "network_calls": False,
+        "private_capture_option": "--private (capture_mode=window: sólo ventana enfocada)",
+        "per_app_notes_option": "~/.config/qviendo/apps.json",
+        "consent_file": str(consent_path()),
+        "consent_recorded": consent_accepted(),
+    }
+    return _check(
+        "data_destination",
+        "optional",
+        detail,
+        "Los frames de pantalla se envían a tu suscripción opencode-go "
+        f"({PRIMARY_PROVIDER}/{PRIMARY_MODEL}); podés usar `qviendo do --private` "
+        "(modo ventana) para limitar la captura. Registrar consentimiento con "
+        "`qviendo consent --accept` (informativo; todavía no bloquea `do`).",
+        required=False,
+    )
+
+
 def _gpu_check() -> dict:
     """Informational GPU presence check (lspci / sysfs DRM / rocm-smi)."""
     render_nodes = sorted(str(p) for p in Path("/sys/class/drm").glob("renderD*"))
@@ -588,17 +708,34 @@ def _gpu_check() -> dict:
 
 def run_doctor() -> dict:
     checks: dict[str, dict] = {}
-    for name, instruction in REQUIRED_BINARIES.items():
-        binary = name.replace("_", "-") if name == "pw_record" else name
-        checks[name] = _binary_check(binary, instruction)
-    checks["compositor"] = _compositor_check()
+    session_type = detect_session_type()
+    checks["session"] = _check(
+        "session",
+        "optional",
+        {"type": session_type, "wayland": session_type == "wayland", "x11": session_type == "x11"},
+        None,
+        required=False,
+    )
+    if session_type == "x11":
+        # X11/i3: grim, wtype and gtk4-layer-shell are NOT required.
+        checks["pw_record"] = _binary_check("pw_record", REQUIRED_BINARIES["pw_record"])
+        checks["x11_capture"] = _x11_capture_check()
+        checks["xdotool"] = _xdotool_check()
+        checks["gtk_x11_overlay"] = _gtk_x11_overlay_check()
+        checks["compositor"] = _compositor_check(session_type="x11")
+    else:
+        for name, instruction in REQUIRED_BINARIES.items():
+            binary = name.replace("_", "-") if name == "pw_record" else name
+            checks[name] = _binary_check(binary, instruction)
+        checks["gtk4_layer_shell"] = _gtk_layer_shell_check()
+        checks["compositor"] = _compositor_check(session_type="wayland")
     checks["uinput"] = _uinput_check()
     checks["evdev"] = _evdev_check()
-    checks["gtk4_layer_shell"] = _gtk_layer_shell_check()
     checks["computer_use_linux"] = _cul_check()
     checks.update(_opencode_checks())
     checks["opencode_loopback"] = _opencode_loopback_check()
     checks["opencode_dedicated"] = _opencode_dedicated_check()
+    checks["data_destination"] = _data_destination_check()
     checks["gpu"] = _gpu_check()
     freellm_present = bool(os.environ.get("FREELLMAPI_API_KEY"))
     checks["freellmapi_api_key"] = _check(

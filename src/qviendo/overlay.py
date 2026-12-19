@@ -28,6 +28,7 @@ from __future__ import annotations
 import ctypes
 import json
 import logging
+import math
 import os
 import select
 import socket
@@ -59,11 +60,47 @@ class OverlayHandshakeError(OverlayProtocolError):
     """The overlay did not acknowledge hide/show in time."""
 
 
-def check_overlay() -> dict:
-    """Check GTK4 and Gtk4LayerShell availability without importing them at module load."""
+def detect_window_backend(env: dict | None = None, prefer: str | None = None) -> str:
+    """Select ``layer-shell`` (Wayland) or ``gtk-x11`` (X11/i3)."""
+    if prefer in ("layer-shell", "gtk-x11"):
+        return str(prefer)
+    src = os.environ if env is None else env
+    gdk_backend = str(src.get("GDK_BACKEND", "")).lower()
+    if "x11" in gdk_backend.split(","):
+        return "gtk-x11"
+    if "wayland" in gdk_backend.split(",") and src.get("WAYLAND_DISPLAY"):
+        return "layer-shell"
+    if str(src.get("XDG_SESSION_TYPE", "")).lower() == "x11":
+        return "gtk-x11"
+    if src.get("I3SOCK"):
+        return "gtk-x11"
+    if src.get("WAYLAND_DISPLAY"):
+        return "layer-shell"
+    if src.get("DISPLAY"):
+        return "gtk-x11"
+    return "layer-shell"
+
+
+def annotations_available_for(backend: str, display=None) -> bool:
+    """Wayland/dev always supports annotations; gtk-x11 needs a compositor."""
+    if backend != "gtk-x11":
+        return True
+    if display is None:
+        return False
+    try:
+        return bool(display.is_composited())
+    except Exception:
+        return False
+
+
+def check_overlay(backend: str | None = None) -> dict:
+    """Check GTK4 and backend availability without importing them at module load."""
+    chosen = backend if backend in ("layer-shell", "gtk-x11") else detect_window_backend()
     result: dict = {
+        "backend": chosen,
         "gtk4": {"available": False, "error": None},
         "gtk4_layer_shell": {"available": False, "error": None},
+        "gdkx11": {"available": False, "error": None},
         "ready": False,
         "missing": [],
         "instruction": LAYER_SHELL_INSTRUCTION,
@@ -88,8 +125,30 @@ def check_overlay() -> dict:
         result["gtk4_layer_shell"]["available"] = True
     except Exception as exc:  # pragma: no cover - depends on system GI
         result["gtk4_layer_shell"]["error"] = str(exc)
-        result["missing"].append("Gtk4LayerShell typelib (gui-libs/gtk4-layer-shell)")
-    result["ready"] = result["gtk4"]["available"] and result["gtk4_layer_shell"]["available"]
+        if chosen == "layer-shell":
+            result["missing"].append("Gtk4LayerShell typelib (gui-libs/gtk4-layer-shell)")
+    try:
+        import gi  # type: ignore
+
+        gi.require_version("GdkX11", "4.0")
+        from gi.repository import GdkX11  # type: ignore  # noqa: F401
+
+        result["gdkx11"]["available"] = True
+    except Exception as exc:  # pragma: no cover - depends on system GI
+        result["gdkx11"]["error"] = str(exc)
+        if chosen == "gtk-x11":
+            result["missing"].append("GdkX11 (GTK4 X11 backend)")
+    if chosen == "layer-shell":
+        result["ready"] = bool(
+            result["gtk4"]["available"] and result["gtk4_layer_shell"]["available"]
+        )
+        result["instruction"] = LAYER_SHELL_INSTRUCTION
+    else:
+        result["ready"] = bool(result["gtk4"]["available"] and result["gdkx11"]["available"])
+        result["instruction"] = (
+            "Instalar GTK4 con backend X11 (GdkX11) y ejecutar el overlay con "
+            "DISPLAY=:0 / GDK_BACKEND=x11; el overlay i3 no usa layer-shell."
+        )
     return result
 
 
@@ -211,42 +270,61 @@ class OverlayClient:
         if reply not in ("OK", "SHOWN"):
             raise OverlayHandshakeError(f"unexpected show reply {reply!r}")
 
-    def notify(self, kind: str, timeout: float | None = None) -> bool:
+    def _json_ok(self, payload: dict, timeout: float | None = None) -> bool:
         try:
-            self._json_command({"cmd": "notify", "kind": kind}, timeout=timeout or 0.3)
-            return True
+            reply = self._json_command(payload, timeout=timeout or 0.3)
+            return str(reply.get("reply", "")).lower() == "ok"
         except OverlayHandshakeError:
             return False
 
-    def state(self, timeout: float | None = None, **fields) -> bool:
-        try:
-            self._json_command({"cmd": "state", **fields}, timeout=timeout or 0.3)
-            return True
-        except OverlayHandshakeError:
+    @staticmethod
+    def _valid_label_coords(annotation: dict) -> bool:
+        if not isinstance(annotation, dict):
             return False
+        x = annotation.get("x")
+        y = annotation.get("y")
+        for v in (x, y):
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                return False
+            if not math.isfinite(float(v)) or abs(float(v)) > 100000.0:
+                return False
+        to = annotation.get("to")
+        if to is not None:
+            if not isinstance(to, (list, tuple)) or len(to) != 2:
+                return False
+            for v in to:
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    return False
+                if not math.isfinite(float(v)) or abs(float(v)) > 100000.0:
+                    return False
+        return True
+
+    def notify(self, kind: str, timeout: float | None = None) -> bool:
+        return self._json_ok({"cmd": "notify", "kind": kind}, timeout=timeout)
+
+    def state(self, timeout: float | None = None, **fields) -> bool:
+        return self._json_ok({"cmd": "state", **fields}, timeout=timeout)
 
     def annotate(self, annotation: dict, *, frame_width: float | None = None,
                  frame_height: float | None = None, timeout: float | None = None) -> bool:
-        try:
-            self._json_command(
-                {
-                    "cmd": "annotate",
-                    "annotation": annotation,
-                    "frame_width": frame_width,
-                    "frame_height": frame_height,
-                },
-                timeout=timeout or 0.3,
-            )
-            return True
-        except OverlayHandshakeError:
+        if not self._valid_label_coords(annotation):
             return False
+        return self._json_ok(
+            {
+                "cmd": "annotate",
+                "annotation": annotation,
+                "frame_width": frame_width,
+                "frame_height": frame_height,
+            },
+            timeout=timeout,
+        )
 
     def clear(self, timeout: float | None = None) -> bool:
-        try:
-            self._json_command({"cmd": "clear"}, timeout=timeout or 0.3)
-            return True
-        except OverlayHandshakeError:
-            return False
+        return self._json_ok({"cmd": "clear"}, timeout=timeout)
+
+    def hide_ui(self, timeout: float | None = None) -> bool:
+        """Hide HUD/panel/modal but keep TTL annotations visible."""
+        return self._json_ok({"cmd": "hide_ui"}, timeout=timeout)
 
     def request_confirm(
         self,
@@ -349,6 +427,7 @@ class OverlayCommandServer(threading.Thread):
         on_state: Callable[[dict], bool] | None = None,
         on_annotate: Callable[[dict], bool] | None = None,
         on_clear: Callable[[], bool] | None = None,
+        on_hide_ui: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(name="qviendo-overlay-socket", daemon=True)
         self.socket_path = Path(socket_path)
@@ -360,6 +439,7 @@ class OverlayCommandServer(threading.Thread):
         self.on_state = on_state
         self.on_annotate = on_annotate
         self.on_clear = on_clear
+        self.on_hide_ui = on_hide_ui
         self._stop = threading.Event()
         self._sock: socket.socket | None = None
         self._workers: list[threading.Thread] = []
@@ -542,6 +622,10 @@ class OverlayCommandServer(threading.Thread):
             out["active_model"] = self._clean_str(obj.get("active_model"), 200)
         if "instruction" in obj:
             out["instruction"] = self._clean_str(obj.get("instruction"), 500)
+        if "run_mode" in obj:
+            out["run_mode"] = self._clean_str(obj.get("run_mode"), 32)
+        if "capture_mode" in obj:
+            out["capture_mode"] = self._clean_str(obj.get("capture_mode"), 16)
         for key in ("actions", "model_calls"):
             if key in obj:
                 v = obj.get(key)
@@ -654,6 +738,11 @@ class OverlayCommandServer(threading.Thread):
                 return json.dumps({"reply": "error", "error": "clear unsupported"})
             ok = bool(self.on_clear())
             return json.dumps({"reply": "ok" if ok else "error"})
+        if cmd == "hide_ui":
+            if self.on_hide_ui is None:
+                return json.dumps({"reply": "error", "error": "hide_ui unsupported"})
+            ok = bool(self.on_hide_ui())
+            return json.dumps({"reply": "ok" if ok else "error"})
         if cmd == "ping":
             return "PONG"
         if cmd == "hide":
@@ -761,12 +850,15 @@ def apply_input_regions(targets) -> list:
     return pending
 
 
-def _require_gtk(with_layer_shell: bool):
+def _require_gtk(with_layer_shell: bool, require_x11: bool = False):
     try:
         import gi  # type: ignore
 
         gi.require_version("Gtk", "4.0")
         gi.require_version("Gdk", "4.0")
+        if require_x11:
+            gi.require_version("GdkX11", "4.0")
+            from gi.repository import GdkX11 as _GdkX11  # type: ignore  # noqa: F401
         from gi.repository import Gdk, Gio, GLib, Gtk  # type: ignore
     except Exception as exc:
         raise OverlayUnavailable(f"GTK4 no disponible: {exc}") from exc
@@ -823,11 +915,59 @@ def _preload_layer_shell() -> None:
             continue
 
 
-def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int:
-    """Run the overlay GTK main loop. ``dev=True`` is the non-layer-shell fallback."""
-    if not dev:
+def select_overlay_backend(
+    dev: bool = False,
+    backend: str | None = None,
+    env: dict | None = None,
+) -> dict:
+    """Pure backend selection for run_overlay/tests.
+
+    ``--dev`` on Wayland uses native GTK Wayland without layer-shell (does NOT
+    force gtk-x11/GDK_BACKEND); gtk-x11 is chosen only on X11 session, when
+    requested explicitly, or for --dev on non-Wayland with DISPLAY.
+    """
+    src = os.environ if env is None else env
+    explicit = backend in ("layer-shell", "gtk-x11")
+    if explicit:
+        chosen = str(backend)
+    elif dev:
+        chosen = "gtk-dev" if src.get("WAYLAND_DISPLAY") else "gtk-x11"
+    else:
+        chosen = detect_window_backend(src)
+    if dev and chosen == "layer-shell":
+        chosen = "gtk-dev" if src.get("WAYLAND_DISPLAY") else "gtk-x11"
+    use_layer_shell = chosen == "layer-shell"
+    if use_layer_shell:
+        label = "layer-shell"
+    elif chosen == "gtk-x11":
+        label = "gtk-x11"
+    else:
+        label = "gtk-dev"
+    return {
+        "backend": chosen,
+        "label": label,
+        "use_layer_shell": use_layer_shell,
+        "require_x11": chosen == "gtk-x11",
+        "force_gdk_x11": chosen == "gtk-x11",
+    }
+
+
+def run_overlay(
+    dev: bool = False,
+    socket_path: Path | str | None = None,
+    backend: str | None = None,
+) -> int:
+    """Run the overlay GTK main loop (layer-shell Wayland or gtk-x11 for i3)."""
+    selected = select_overlay_backend(dev=dev, backend=backend)
+    use_layer_shell = bool(selected["use_layer_shell"])
+    backend_label = str(selected["label"])
+    if selected["force_gdk_x11"]:
+        os.environ["GDK_BACKEND"] = "x11"
+    if use_layer_shell:
         _preload_layer_shell()
-    Gtk, Gdk, GLib, Gio, layer = _require_gtk(with_layer_shell=not dev)
+    Gtk, Gdk, GLib, Gio, layer = _require_gtk(
+        with_layer_shell=use_layer_shell, require_x11=bool(selected["require_x11"])
+    )
     sock_path = Path(socket_path) if socket_path else overlay_socket_path()
     if not dev:
         ensure_runtime_dir()
@@ -837,6 +977,8 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
             self.app = app
             self.status_text = "IDLE"
             self.state = "IDLE"
+            self.run_mode = "drive"
+            self.capture_mode = "output"
             self.say_text = ""
             self.model_text = ""
             self.instruction_text = ""
@@ -854,6 +996,17 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
             self._main_thread = threading.current_thread()
             self._events: dict[int, threading.Event] = {}
             self.annotations = AnnotationStore()
+            try:
+                display = Gdk.Display.get_default()
+            except Exception:
+                display = None
+            self.annotations_available = annotations_available_for(backend_label, display)
+            if not self.annotations_available:
+                logger.warning(
+                    "Overlay gtk-x11 sin compositor (is_composited=False): "
+                    "anotaciones deshabilitadas (annotate se acepta pero no se dibuja)."
+                )
+            self._annotations_warned = False
             self._partial: dict = {}
             self._confirm_lock = threading.Lock()
             self._active_confirm: dict | None = None
@@ -867,14 +1020,20 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
             self.panel = Gtk.Window(application=app)
             self.modal = Gtk.Window(application=app)
             self.annotation_window = Gtk.Window(application=app)
-            self.hud.set_title("qviendo HUD" + (" — DEV FALLBACK (NO layer-shell)" if dev else ""))
-            self.panel.set_title("qviendo panel" + (" — DEV FALLBACK (NO layer-shell)" if dev else ""))
-            self.modal.set_title("qviendo confirmación" + (" — DEV FALLBACK" if dev else ""))
+            self.hud.set_title("qviendo-overlay-hud" + (" — DEV" if dev else ""))
+            self.panel.set_title("qviendo-overlay-panel" + (" — DEV" if dev else ""))
+            self.modal.set_title("qviendo-overlay-modal" + (" — DEV" if dev else ""))
+            self.annotation_window.set_title("qviendo-overlay-annotations")
             for _w in (self.hud, self.panel, self.modal, self.annotation_window):
                 try:
                     _w.connect("map", self._on_window_map)
                 except Exception:
                     pass
+                if not use_layer_shell:
+                    try:
+                        _w.set_decorated(False)
+                    except Exception:
+                        pass
 
             self.hud_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
             self.hud_box.set_margin_top(8)
@@ -903,8 +1062,8 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
             ):
                 self.hud_box.append(w)
             holder_hud = self.hud_box
-            if dev:
-                banner = Gtk.Label(label="DEV FALLBACK — NO layer-shell")
+            if not use_layer_shell:
+                banner = Gtk.Label(label="GTK-X11 — sin layer-shell")
                 banner.add_css_class("warning")
                 wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 wrap.append(banner)
@@ -952,8 +1111,8 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
             panel_outer.append(panel_box)
             panel_outer.append(panel_status_row)
             holder_panel = panel_outer
-            if dev:
-                banner2 = Gtk.Label(label="DEV FALLBACK — NO layer-shell (solo desarrollo)")
+            if not use_layer_shell:
+                banner2 = Gtk.Label(label="GTK-X11 — sin layer-shell")
                 banner2.add_css_class("warning")
                 wrap2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 wrap2.append(banner2)
@@ -1007,8 +1166,8 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
             modal_box.append(self.modal_countdown)
             modal_box.append(modal_buttons)
             holder_modal = modal_box
-            if dev:
-                b3 = Gtk.Label(label="DEV FALLBACK — NO layer-shell")
+            if not use_layer_shell:
+                b3 = Gtk.Label(label="GTK-X11 — sin layer-shell")
                 b3.add_css_class("warning")
                 w3 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 w3.append(b3)
@@ -1044,7 +1203,7 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
                 pass
             self.panel.add_controller(esc)
 
-            if not dev:
+            if use_layer_shell:
                 self._configure_layer_window(
                     self.hud,
                     namespace="qviendo-hud",
@@ -1076,16 +1235,25 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
                 )
             else:
                 self.hud.set_default_size(360, 96)
+                self.panel.set_default_size(560, 86)
+                self.modal.set_default_size(560, 280)
+                if self.annotations_available:
+                    try:
+                        self.annotation_window.fullscreen()
+                    except Exception:
+                        pass
 
             self.hud.set_visible(True)
             self.panel.set_visible(True)
             self.hud.present()
             self.panel.present()
-            if not dev:
+            if use_layer_shell:
                 # HUD + fullscreen annotation canvas click-through (empty input region).
                 self._schedule_input_regions()
                 GLib.timeout_add(150, self._schedule_input_regions)
                 GLib.timeout_add(400, self._schedule_input_regions)
+            else:
+                self._schedule_input_regions()
             # Annotate expiry ticker + daemon state polling (no aggressive polling).
             GLib.timeout_add(66, self._annotation_tick)
             GLib.timeout_add(350, self._poll_daemon_status)
@@ -1129,9 +1297,6 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
                 GLib.idle_add(self._apply_click_through)
 
         def _apply_click_through(self) -> bool:
-            if dev:
-                self._input_retry_scheduled = False
-                return False
             self._input_retry_scheduled = False
             flags = self._input_regions
             targets = []
@@ -1233,11 +1398,19 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
         # --- state updates from daemon/session socket ---
         def update_state(self, payload: dict) -> None:
             def apply() -> bool:
+                if "run_mode" in payload and payload.get("run_mode"):
+                    self.run_mode = str(payload.get("run_mode"))
+                if "capture_mode" in payload and payload.get("capture_mode"):
+                    self.capture_mode = str(payload.get("capture_mode"))
                 if "state" in payload and payload.get("state"):
                     self.state = str(payload["state"])
                     self.status_text = self.state
-                    self.state_label.set_text(f"qviendo · {self.state}")
-                    self.panel_state_label.set_text(f"estado: {self.state}")
+                    self.state_label.set_text(
+                        f"qviendo · {self.state} · {self.run_mode}"
+                    )
+                    self.panel_state_label.set_text(
+                        f"estado: {self.state} · {self.run_mode}"
+                    )
                     self._listening = self.state == "LISTENING"
                     self._update_voice_label()
                 if "say" in payload:
@@ -1299,6 +1472,14 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
             self.annotations.add(ann, frame_width=fw, frame_height=fh)
 
             def show() -> bool:
+                if not self.annotations_available:
+                    if not self._annotations_warned:
+                        self._annotations_warned = True
+                        logger.warning(
+                            "annotations_available=false: anotación guardada pero no dibujada "
+                            "(sin compositor en gtk-x11)."
+                        )
+                    return False
                 if not self.hidden:
                     self.annotation_window.set_visible(True)
                     self.annotation_window.present()
@@ -1323,6 +1504,8 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
 
         def _annotation_tick(self) -> bool:
             changed = self.annotations.prune()
+            if not self.annotations_available:
+                return True
             if changed or self.annotations.count() > 0:
                 if not self.hidden and self.annotations.count() > 0:
                     if not self.annotation_window.get_visible():
@@ -1476,6 +1659,40 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
                 return
             self._finalize_confirm(state, decision)
 
+        def hide_ui(self) -> bool:
+            """Hide HUD/panel/modal but leave annotations until TTL expiry."""
+            hold = threading.Event()
+            hold.ok = False  # type: ignore[attr-defined]
+
+            def finish() -> bool:
+                hold.ok = True  # type: ignore[attr-defined]
+                hold.set()
+                return False
+
+            def do_hide_ui() -> bool:
+                try:
+                    self.hud.set_visible(False)
+                    self.panel.set_visible(False)
+                    self.modal.set_visible(False)
+                    if self.annotations_available and self.annotations.count() > 0:
+                        self.annotation_window.set_visible(True)
+                        self.annotation_window.present()
+                    self._schedule_input_regions()
+                    display = Gdk.Display.get_default()
+                    if display is not None and hasattr(display, "sync"):
+                        try:
+                            display.sync()
+                        except Exception:
+                            pass
+                    GLib.timeout_add(30, finish)
+                except Exception:
+                    hold.set()
+                return False
+
+            GLib.idle_add(do_hide_ui)
+            hold.wait(timeout=0.5)
+            return bool(getattr(hold, "ok", False))
+
         # --- hide/show handshake ---
         def _all_windows(self):
             return (self.hud, self.panel, self.modal, self.annotation_window)
@@ -1531,7 +1748,7 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
                     if self._active_confirm is not None:
                         self.modal.set_visible(True)
                         self.modal.present()
-                    if self.annotations.count() > 0:
+                    if self.annotations_available and self.annotations.count() > 0:
                         self.annotation_window.set_visible(True)
                         self.annotation_window.present()
                     self._schedule_input_regions()
@@ -1555,8 +1772,12 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
                 "status": self.status_text,
                 "state": self.state,
                 "mode": self.mode,
+                "run_mode": self.run_mode,
+                "capture_mode": self.capture_mode,
                 "hidden": self.hidden,
-                "layer_shell": not dev,
+                "backend": backend_label,
+                "layer_shell": use_layer_shell,
+                "annotations_available": bool(self.annotations_available),
                 "annotations": self.annotations.count(),
                 "confirm_active": self._active_confirm is not None,
                 "listening": self._listening,
@@ -1582,6 +1803,7 @@ def run_overlay(dev: bool = False, socket_path: Path | str | None = None) -> int
             on_state=ui.update_state,
             on_annotate=ui.add_annotation,
             on_clear=ui.clear_annotations,
+            on_hide_ui=ui.hide_ui,
         )
         server.prepare()
         server.start()
@@ -1617,6 +1839,9 @@ __all__ = [
     "OverlayHandshakeError",
     "OverlayProtocolError",
     "OverlayUnavailable",
+    "annotations_available_for",
     "check_overlay",
+    "detect_window_backend",
+    "select_overlay_backend",
     "run_overlay",
 ]

@@ -247,6 +247,190 @@ class TestCompositor(unittest.TestCase):
         self.assertFalse(info["available"])
         self.assertEqual(info["compositor"], "qwertywm")
 
+    def test_parse_i3_tree_x11_class_multiscreen_and_window_rect_formula(self):
+        tree = {
+            "id": 1, "type": "root", "name": "root",
+            "focus": [10, 9],
+            "nodes": [
+                {
+                    "id": 2, "type": "output", "name": "HDMI-1", "focused": False,
+                    "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+                    "nodes": [
+                        {
+                            "id": 3, "type": "workspace", "name": "1", "focused": False,
+                            "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+                            "nodes": [
+                                {"id": 4, "type": "con", "name": "term",
+                                 "window": 444, "focused": False,
+                                 "window_properties": {"class": "Kitty", "instance": "kitty", "title": "term"},
+                                 "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+                                 "nodes": [], "floating_nodes": []},
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "id": 5, "type": "output", "name": "DP-3", "focused": False,
+                    "rect": {"x": 1920, "y": 0, "width": 1080, "height": 1920},
+                    "nodes": [
+                        {
+                            "id": 6, "type": "workspace", "name": "2", "focused": True,
+                            "rect": {"x": 1920, "y": 0, "width": 1080, "height": 1920},
+                            "nodes": [
+                                {"id": 9, "type": "floating_con", "name": "Firefox — mail",
+                                 "window": 555, "focused": True,
+                                 "window_properties": {"class": "Firefox", "instance": "Navigator", "title": "Firefox — mail"},
+                                 "rect": {"x": 1920, "y": 0, "width": 1080, "height": 1920},
+                                 "window_rect": {"x": 2, "y": 24, "width": 1076, "height": 1800},
+                                 "nodes": [], "floating_nodes": []},
+                            ],
+                        }
+                    ],
+                },
+            ],
+            "floating_nodes": [],
+        }
+        outs = [
+            {"name": "HDMI-1", "active": False, "primary": True, "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080}},
+            {"name": "DP-3", "active": True, "primary": False, "rect": {"x": 1920, "y": 0, "width": 1080, "height": 1920}},
+        ]
+        ctx = compositor.parse_i3_tree(tree, outs)
+        self.assertEqual(ctx["compositor"], "i3")
+        self.assertEqual(ctx["app_id"], "firefox")
+        self.assertEqual(ctx["window_title"], "Firefox — mail")
+        self.assertEqual(ctx["window_id"], 555)
+        self.assertEqual(ctx["workspace"], "2")
+        self.assertEqual(ctx["monitor"], "DP-3")
+        self.assertEqual(ctx["focused_output"], "DP-3")
+        self.assertEqual(ctx["geometry"]["x"], 1922)  # rect.x + window_rect.x
+        self.assertEqual(ctx["geometry"]["y"], 24)    # rect.y + window_rect.y
+        self.assertEqual(ctx["geometry"]["width"], 1076)
+        self.assertEqual(ctx["geometry"]["height"], 1800)
+        self.assertTrue(ctx["floating"])
+        self.assertTrue(ctx["multiple_screens"])
+        self.assertEqual(ctx["screen_count"], 2)
+        self.assertEqual(ctx["output"]["x"], 1920)
+        self.assertEqual(ctx["output_rect"]["width"], 1080)
+        self.assertEqual(ctx["outputs"][0]["primary"], True)
+
+    def test_parse_i3_tree_focus_list_without_focused_flags(self):
+        tree = {
+            "type": "root", "focus": [3],
+            "nodes": [{
+                "type": "output", "name": "HDMI-1",
+                "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+                "nodes": [{
+                    "type": "workspace", "name": "1",
+                    "nodes": [
+                        {"type": "con", "id": 2, "name": "a", "window": 20,
+                         "rect": {"x": 0, "y": 0, "width": 960, "height": 1080}},
+                        {"type": "con", "id": 3, "name": "b", "window": 30,
+                         "window_properties": {"class": "XTerm"},
+                         "rect": {"x": 960, "y": 0, "width": 960, "height": 1080}},
+                    ],
+                }],
+            }],
+        }
+        ctx = compositor.parse_i3_tree(tree, None)
+        self.assertEqual(ctx["app_id"], "xterm")
+        self.assertEqual(ctx["window_id"], 30)
+        self.assertEqual(ctx["geometry"]["x"], 960)
+        self.assertEqual(ctx["focused_output"], "HDMI-1")
+
+    def test_parse_i3_tree_missing_focus_and_weird_json_tolerated(self):
+        for weird in (None, [], {}, {"type": 1}):
+            self.assertIsNone(compositor.parse_i3_tree(weird))
+            self.assertIsNone(compositor.parse_sway_tree(weird))
+        weird_root = {"type": "root", "nodes": "bad", "focus": "bad"}
+        self.assertIsInstance(compositor.parse_i3_tree(weird_root), dict)
+        self.assertIsInstance(compositor.parse_sway_tree(weird_root), dict)
+        weird_tree = {
+            "type": "root",
+            "nodes": [
+                1, True, "x",
+                {"type": "output", "name": 123, "rect": "bad", "nodes": [{"type": "workspace", "name": {"bad": 1}}]},
+                {"type": "con", "focused": "true", "window_properties": "bad", "rect": {"x": "nan", "y": True}},
+            ],
+        }
+        ctx = compositor.parse_i3_tree(weird_tree, [1, "x", {"name": "HDMI-1", "rect": "bad"}])
+        self.assertIsInstance(ctx, dict)
+        self.assertEqual(ctx["compositor"], "i3")
+        self.assertNotIn("app_id", ctx)
+        ctx2 = compositor.parse_sway_tree(weird_tree)
+        self.assertIsInstance(ctx2, dict)
+        self.assertEqual(ctx2["compositor"], "sway")
+
+    def test_probe_uses_i3_msg_before_sway(self):
+        tree = {
+            "type": "root", "focus": [9],
+            "nodes": [{
+                "type": "output", "name": "HDMI-1", "focused": True,
+                "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+                "nodes": [{"type": "workspace", "name": "1", "focused": True, "nodes": [
+                    {"type": "con", "id": 9, "name": "term", "window": 99, "focused": True,
+                     "window_properties": {"class": "Kitty"},
+                     "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080}}
+                ]}],
+            }],
+        }
+        outs = [{"name": "HDMI-1", "active": True, "primary": True,
+                 "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080}}]
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[:2] == ["i3-msg", "-t"] or cmd == ["i3-msg", "-t", "get_tree"]:
+                return proc(tree)
+            if cmd == ["i3-msg", "-t", "get_outputs"]:
+                return proc(outs)
+            return proc({})
+
+        with mock.patch.object(compositor.shutil, "which", side_effect=lambda b: "/bin/" + b if b in ("i3-msg", "swaymsg") else None):
+            with mock.patch.object(compositor.subprocess, "run", side_effect=fake_run):
+                info = compositor.probe(timeout=1.0, use_cul=False)
+        self.assertTrue(info["available"])
+        self.assertEqual(info["compositor"], "i3")
+        self.assertEqual(info["source"], "i3-msg -t get_tree")
+        self.assertEqual(info["context"]["app_id"], "kitty")
+        self.assertEqual(info["context"]["monitor"], "HDMI-1")
+        self.assertEqual(info["context"]["geometry"]["width"], 1920)
+        self.assertEqual(calls, [
+            ["i3-msg", "-t", "get_tree"],
+            ["i3-msg", "-t", "get_outputs"],
+        ])
+
+    def test_parse_sway_tree_full_shape_x11_class_and_window_id(self):
+        tree = {
+            "type": "root",
+            "nodes": [{
+                "type": "output", "name": "HDMI-A-1", "focused": True,
+                "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+                "nodes": [{
+                    "type": "workspace", "name": "1", "focused": True,
+                    "nodes": [{
+                        "type": "floating_con", "id": 77, "window": 555,
+                        "name": "X11 app", "focused": True,
+                        "window_properties": {"class": "XTerm", "title": "X11 app"},
+                        "rect": {"x": 100, "y": 50, "width": 800, "height": 600},
+                        "window_rect": {"x": 2, "y": 24, "width": 796, "height": 576},
+                    }],
+                }],
+            }],
+        }
+        ctx = compositor.parse_sway_tree(tree)
+        self.assertEqual(ctx["compositor"], "sway")
+        self.assertEqual(ctx["app_id"], "xterm")
+        self.assertEqual(ctx["window_title"], "X11 app")
+        self.assertEqual(ctx["window_id"], 555)
+        self.assertEqual(ctx["monitor"], "HDMI-A-1")
+        self.assertEqual(ctx["focused_output"], "HDMI-A-1")
+        self.assertEqual(ctx["geometry"]["x"], 102)
+        self.assertEqual(ctx["geometry"]["y"], 74)
+        self.assertEqual(ctx["geometry"]["width"], 796)
+        self.assertEqual(ctx["geometry"]["height"], 576)
+        self.assertTrue(ctx["multiple_screens"] is False)
+        self.assertEqual(ctx["outputs"][0]["name"], "HDMI-A-1")
+
     def test_probe_cul_fallback_reports_river(self):
         payload = {
             "ok": True,
