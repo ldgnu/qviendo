@@ -5,7 +5,8 @@ Asistente de escritorio operado por IA para Linux / Gentoo / **River 0.5.2 + qwe
 Estado actual: **v1b** (v1a: loop de texto end-to-end, daemon/control/CLI `qviendo do`,
 brain adapter OpenCode dedicado con fallback, policy/confirm/límites/kill switch, data
 dir privado; v1b: overlay GTK4 layer-shell interactivo con HUD/panel/modal/anotaciones,
-click-through, handshake hide/show y captura en RAM `grim`).
+click-through, handshake hide/show y captura en RAM `grim`; tema oscuro inspirado en Hex
+(`#161616/#080808/#282828/#6bd586`, sans, radius 12px; ver `src/qviendo/theme.py`).
 El plan completo está en `.hermes/plans/plan-v1.md`; setup del WM en `docs/wm-setup.md`.
 
 Nota de seguridad: si el monitor `evdev` no está disponible (módulo/permisos), el daemon
