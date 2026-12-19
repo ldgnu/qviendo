@@ -1,0 +1,45 @@
+id	archivo	texto_ref	condiciones	tags
+0001	audio/0001.wav	Che, abrí el navegador y andá al escritorio dos	mic=jbl;ruido=no	rioplatense,normal,ent:escritorio
+0002	audio/0002.wav	Ponete en el escritorio tres y abrí Heroic	mic=jbl;ruido=no	rioplatense,normal,ent:Heroic
+0003	audio/0003.wav	Abrí la terminal y corré git status	mic=jbl;ruido=no	tecnica,normal,ent:git status
+0004	audio/0004.wav	Fijate si el servicio de Hermes está corriendo	mic=jbl;ruido=no	tecnica,normal,ent:Hermes
+0005	audio/0005.wav	Revisá los logs del gateway en el servidor	mic=jbl;ruido=no	tecnica,normal
+0006	audio/0006.wav	Pasame al escritorio diez, por favor	mic=jbl;ruido=no	rioplatense,numeros,ent:diez
+0007	audio/0007.wav	Bajá el volumen a treinta por ciento	mic=jbl;ruido=no	rioplatense,numeros,ent:treinta
+0008	audio/0008.wav	Subí el brillo un poco que está muy oscuro	mic=jbl;ruido=no	rioplatense,normal
+0009	audio/0009.wav	Cerrá esta ventana y volvé atrás	mic=jbl;ruido=no	rioplatense,normal
+0010	audio/0010.wav	No, pará, no cierres nada, cancelá eso	mic=jbl;ruido=no	rioplatense,normal
+0011	audio/0011.wav	Abrí opencode y mirá el último commit	mic=jbl;ruido=no	tecnica,normal,ent:opencode,ent:commit
+0012	audio/0012.wav	Hacé un pull de la rama main y avisame	mic=jbl;ruido=no	tecnica,normal,ent:main
+0013	audio/0013.wav	Commiteá los cambios con el mensaje fix de captura	mic=jbl;ruido=no	tecnica,normal
+0014	audio/0014.wav	Corré los tests de qviendo y decime cuántos pasaron	mic=jbl;ruido=no	tecnica,normal,ent:qviendo
+0015	audio/0015.wav	Abrí el archivo README en el editor	mic=jbl;ruido=no	tecnica,normal,ent:README
+0016	audio/0016.wav	Buscá en GitHub el issue número cuarenta y dos	mic=jbl;ruido=no	tecnica,numeros,ent:GitHub,ent:issue
+0017	audio/0017.wav	Andá a la pestaña de pull requests del repo	mic=jbl;ruido=no	tecnica,normal,ent:pull requests
+0018	audio/0018.wav	Revisá si Tailscale está conectado al nodo de Córdoba	mic=jbl;ruido=no	tecnica,normal,ent:Tailscale,ent:Córdoba
+0019	audio/0019.wav	Conectate por SSH a outblast y mostrame el uptime	mic=jbl;ruido=no	tecnica,normal,ent:SSH,ent:outblast
+0020	audio/0020.wav	Mostrame el uso de disco del home en el VPS	mic=jbl;ruido=no	tecnica,normal,ent:VPS
+0021	audio/0021.wav	Reiniciá el contenedor de Grafana y mirá el estado	mic=jbl;ruido=no	tecnica,normal,ent:Grafana
+0022	audio/0022.wav	Listá los contenedores de Docker que están corriendo	mic=jbl;ruido=no	tecnica,normal,ent:Docker
+0023	audio/0023.wav	Che, ¿cuánto espacio libre queda en la partición raíz?	mic=jbl;ruido=no	rioplatense,tecnica
+0024	audio/0024.wav	Bajá el PDF de la factura de la luz	mic=jbl;ruido=no	normal,ent:PDF
+0025	audio/0025.wav	Mandale un mensaje a Stephy por Telegram	mic=jbl;ruido=no	normal,ent:Stephy,ent:Telegram
+0026	audio/0026.wav	Preguntale a Fran si ya terminó de estudiar piano	mic=jbl;ruido=no	normal,ent:Fran,ent:piano
+0027	audio/0027.wav	Anotá en Obsidian la idea del proyecto nuevo	mic=jbl;ruido=no	normal,ent:Obsidian
+0028	audio/0028.wav	Buscá en la bóveda la nota de la moto SKUA	mic=jbl;ruido=no	normal,ent:SKUA
+0029	audio/0029.wav	Poné música de hardstyle en Spotify	mic=jbl;ruido=no	normal,ent:hardstyle,ent:Spotify
+0030	audio/0030.wav	Abrí la radio y sintonizá Radio Rivadavia	mic=jbl;ruido=no	normal,ent:Radio Rivadavia
+0031	audio/0031.wav	Pasame la transcripción del último audio de Whisper	mic=jbl;ruido=no	tecnica,normal,ent:Whisper
+0032	audio/0032.wav	Probá el modelo whisper large v3 con Groq	mic=jbl;ruido=no	tecnica,normal,ent:whisper-large-v3,ent:Groq
+0033	audio/0033.wav	Compará la latencia de Qwen3 ASR con Groq	mic=jbl;ruido=no	tecnica,normal,ent:Qwen3-ASR,ent:Groq
+0034	audio/0034.wav	Grabá un audio de prueba de veinte segundos	mic=jbl;ruido=no	numeros,normal,ent:veinte
+0035	audio/0035.wav	Exportá el reporte de benchmark en markdown	mic=jbl;ruido=no	tecnica,normal,ent:markdown
+0036	audio/0036.wav	Hacé un benchmark de tres corridas con cuarenta frases	mic=jbl;ruido=no	tecnica,numeros,ent:cuarenta
+0037	audio/0037.wav	Revisá el pull request número doce y comentá los cambios	mic=jbl;ruido=no	tecnica,numeros,ent:pull request,ent:doce
+0038	audio/0038.wav	Mergeá la rama feat tema hex a main si pasan los tests	mic=jbl;ruido=no	tecnica,normal,ent:feat/tema-hex,ent:main
+0039	audio/0039.wav	Desplegá el sitio en Cloudflare Pages	mic=jbl;ruido=no	tecnica,normal,ent:Cloudflare Pages
+0040	audio/0040.wav	Chequeá el certificado SSL de solisjavier punto com punto ar	mic=jbl;ruido=no	tecnica,normal,ent:SSL,ent:solisjavier.com.ar
+0041	audio/0041.wav	Seteá el atajo Control más barra espaciadora para el push to talk	mic=jbl;ruido=no	tecnica,normal,ent:Control+space,ent:push-to-talk
+0042	audio/0042.wav	Alterná el modo voz y el modo texto con Control Alt de	mic=jbl;ruido=no	tecnica,normal,ent:Control+Alt+d
+0043	audio/0043.wav	Mostrame cuánto RAM está usando PipeWire	mic=jbl;ruido=no	tecnica,normal,ent:RAM,ent:PipeWire
+0044	audio/0044.wav	Anotá el pendiente en el tablero de homelab infra	mic=jbl;ruido=no	tecnica,normal,ent:homelab-infra
