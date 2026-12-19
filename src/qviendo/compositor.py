@@ -137,6 +137,15 @@ def parse_qwertywm_state(state: Any) -> dict | None:
         return None
     windows = [w for w in _as_list(windows_raw) if isinstance(w, dict)]
 
+    ws_outputs: dict[str, str] = {}
+    for ws in _as_list(state.get("workspaces")):
+        if not isinstance(ws, dict):
+            continue
+        ws_name = _label(ws.get("name"))
+        ws_out = _text(ws.get("output"))
+        if ws_name is not None and ws_out:
+            ws_outputs[str(ws_name)] = ws_out
+
     outputs: list[dict] = []
     focused_output: dict = {}
     focused_output_name = _text(state.get("focused_output"))
@@ -186,19 +195,53 @@ def parse_qwertywm_state(state: Any) -> dict | None:
                 focused = w
                 break
 
+    workspace: Any = None
+    window_output: dict | None = focused_output or None
+    if focused is not None:
+        workspace = _label(focused.get("workspace"))
+        if workspace is not None:
+            out_name = ws_outputs.get(str(workspace))
+            if not out_name:
+                for out in outputs:
+                    out_ws = _label(out.get("workspace"))
+                    if out_ws is not None and str(out_ws) == str(workspace):
+                        candidate_name = _text(out.get("name"))
+                        if candidate_name:
+                            out_name = candidate_name
+                            break
+            if out_name:
+                for out in outputs:
+                    if out.get("name") == out_name:
+                        window_output = out
+                        break
+            if window_output is focused_output:
+                geom = _geometry(focused)
+                if all(_is_num(geom.get(k)) for k in ("x", "y", "width", "height")):
+                    cx = geom["x"] + geom["width"] / 2.0
+                    cy = geom["y"] + geom["height"] / 2.0
+                    for out in outputs:
+                        if not all(_is_num(out.get(k)) for k in ("x", "y", "width", "height")):
+                            continue
+                        if (
+                            out["x"] <= cx <= out["x"] + out["width"]
+                            and out["y"] <= cy <= out["y"] + out["height"]
+                        ):
+                            window_output = out
+                            break
+        if workspace is None and window_output is not None:
+            workspace = window_output.get("workspace")
+
     ctx: dict[str, Any] = {
         "compositor": "qwertywm",
         "source": "qwertywmctl get state",
         "screen_count": len(outputs),
         "multiple_screens": len(outputs) > 1,
         "focused_output": focused_output.get("name") if focused_output else None,
-        "output": focused_output or None,
+        "output": window_output,
+        "window_output": window_output,
         "outputs": outputs,
     }
     if focused is not None:
-        workspace = _label(focused.get("workspace"))
-        if workspace is None and focused_output:
-            workspace = focused_output.get("workspace")
         visible = focused.get("visible") is True if "visible" in focused else True
         ctx.update(
             {
@@ -206,7 +249,7 @@ def parse_qwertywm_state(state: Any) -> dict | None:
                 "window_title": _text(focused.get("title")),
                 "window_id": _num(focused.get("id")),
                 "workspace": workspace,
-                "monitor": focused_output.get("name") if focused_output else None,
+                "monitor": window_output.get("name") if window_output else None,
                 "geometry": _geometry(focused),
                 "floating": focused.get("floating") is True,
                 "fullscreen": focused.get("fullscreen") is True,
@@ -294,6 +337,7 @@ def parse_sway_tree(tree: Any) -> dict | None:
         "multiple_screens": len(outputs) > 1,
         "focused_output": focused_output.get("name") if focused_output else None,
         "output": focused_output,
+        "window_output": focused_output,
         "outputs": outputs,
     }
     if found:
@@ -301,6 +345,13 @@ def parse_sway_tree(tree: Any) -> dict | None:
             found["monitor"] = focused_output.get("name")
         if focused_output and not found.get("workspace"):
             found["workspace"] = focused_output.get("workspace")
+        monitor_name = found.get("monitor")
+        if monitor_name:
+            for out in outputs:
+                if out.get("name") == monitor_name:
+                    ctx["output"] = out
+                    ctx["window_output"] = out
+                    break
         ctx.update(found)
     return ctx
 

@@ -46,7 +46,8 @@ qwertywmctl bind Control+Alt+d spawn qviendo hotkey mode
   parser (`core/keysym.go`) acepta `Control` y `Ctrl` (alias, case-insensitive),
   `Alt`, `Super`, `Shift`, y keysyms `space`/`d` (los mismos nombres que Sway).
 - El config se sourcea en primer plano: el daemon debe ir en background con
-  `--ensure` (no duplicar en `qwertywmctl reload-config`).
+  `--ensure` (no se duplica al sourcear de nuevo). Se aplica sourceando el snippet/config
+  o reiniciando la sesión (no existe `qwertywmctl reload-config`).
 - `qviendo` debe estar en `PATH` (en la sesión de Javi:
   `$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/opt/bin`); si se usa desde el
   repo, ver las líneas comentadas con `env PYTHONPATH=... python3 -m qviendo`.
@@ -54,7 +55,7 @@ qwertywmctl bind Control+Alt+d spawn qviendo hotkey mode
   ```sh
   cp -a ~/.config/qwertywm/config ~/.config/qwertywm/config.bak-$(date +%Y%m%d-%H%M%S)
   # agregar: . ~/.config/qwertywm/qviendo.conf
-  qwertywmctl reload-config
+  . ~/.config/qwertywm/config   # o reiniciar la sesión
   ```
 
 Para Sway se mantiene `contrib/sway/qviendo.conf` (`bindsym Control+space ...`,
@@ -62,13 +63,39 @@ Para Sway se mantiene `contrib/sway/qviendo.conf` (`bindsym Control+space ...`,
 
 ## Overlay, captura e input en River
 
-- `grim -` funciona en River (wlr-screencopy); `capture.py` y el smoke lo usan
-  sin cambios.
+- Captura por output enfocado: `qwertywmctl get state` informa
+  `focused_output`/`outputs` (con `x,y,width,height`) y el workspace de la
+  ventana enfocada; `capture.py` usa `grim -o <output> -` (verificado en esta
+  sesión: `grim -` da 3000×1920 combinado, `grim -o HDMI-A-1 -` da 1920×1080 y
+  `grim -o DP-3 -` da 1080×1920). El frame JPEG queda en RAM (máx 1280×720) y
+  guarda `output` + `output_rect` global. Si no hay `qwertywmctl`/output o
+  `grim -o` falla, hace fallback a `grim -` de escritorio completo.
+- Mapeo de coordenadas: las coords del modelo siguen en píxeles del frame
+  enviado; `_scale_action_to_desktop` escala por `output.width/frame.width`
+  (o `orig_width/frame.width` en fallback) y suma el offset global
+  (`output.x`, `output.y`) para `click`/`scroll`/`drag`. El prompt del brain
+  indica el output capturado y que las coords son de ESE output, no del
+  escritorio combinado.
 - `Gtk4LayerShell` funciona en River 0.5.2: HUD click-through, anotaciones,
   panel/modal y handshake `hide`/`show` operan igual que en Sway.
 - El modal de confirmación recibe teclas con `wtype` (virtual-keyboard) en la
   sesión River; el smoke real envía `y`/`n` con `wtype` y verifica
   `approve`/`deny`. `CUL` usa uinput/`wlr-foreign-toplevel` como alternativa.
+- Limitación River: no hay activación exacta por `window_id`/`app_id`
+  (`activate_window` no funciona; `doctor` lo reporta como warning
+  `exact_activation:false` cuando las capabilities requeridas están OK). El
+  loop qviendo usa el `focused_window` real de `qwertywmctl get state`; el
+  sandbox de aceptación se lanza enfocado y, si hace falta, se enfoca con un
+  click dentro de su propia geometría (`focus-follows-cursor on`), nunca con
+  `activate_window`. Ver `docs/cul-mapping.md`.
+- Aceptación sandbox v1:
+  ```bash
+  cd /home/ldgnu/Proyectos/qviendo
+  PYTHONPATH=src python3 bench/acceptance/run.py   # o --only T1,T2
+  ```
+  El harness usa daemon/overlay aislados, sólo interactúa con la ventana
+  `qviendo-sandbox`, escribe `bench/acceptance/results/report.{md,json}` y al
+  final limpia daemon, overlay, app, sesiones OpenCode y WAL privado.
 - Smoke real:
   ```bash
   PYTHONPATH=src python3 scripts/smoke_overlay.py

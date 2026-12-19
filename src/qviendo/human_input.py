@@ -270,7 +270,14 @@ class HumanInputMonitor:
                 pass
         self._devices.clear()
 
-    def feed_event(self, etype: int, code: int, value: int, now: float | None = None) -> None:
+    def feed_event(
+        self,
+        etype: int,
+        code: int,
+        value: int,
+        now: float | None = None,
+        source: str = "",
+    ) -> None:
         """Process one raw evdev event (used by loop and unit tests)."""
         now = time.monotonic() if now is None else now
         if etype == EV_KEY:
@@ -280,28 +287,33 @@ class HumanInputMonitor:
                         self.on_double_esc()
                     return
             if value in (1, 2):  # key press/repeat (never stored/logged)
-                self._emit_activity("key", now)
+                self._emit_activity("key", now, source=source)
 
         elif etype == EV_REL and code in (REL_X, REL_Y):
             self._move_acc += abs(value)
             if self._move_acc >= self.mouse_threshold:
                 self._move_acc = 0
-                self._emit_activity("mouse_move", now)
+                self._emit_activity("mouse_move", now, source=source)
 
         elif etype == EV_ABS:
             self._move_acc += abs(value)
             if self._move_acc >= self.mouse_threshold:
                 self._move_acc = 0
-                self._emit_activity("mouse_move", now)
+                self._emit_activity("mouse_move", now, source=source)
 
-    def _emit_activity(self, kind: str, now: float | None = None) -> None:
+    def _emit_activity(
+        self,
+        kind: str,
+        now: float | None = None,
+        source: str = "",
+    ) -> None:
         now = time.monotonic() if now is None else now
         if self.on_activity is None:
             return
         if kind != "key" and (now - self._last_activity_emit) < self.activity_debounce_s:
             return
         self._last_activity_emit = now
-        self.on_activity(HumanActivity(kind=kind))
+        self.on_activity(HumanActivity(kind=kind, source=source))
 
     def poll_once(self, timeout: float = 0.2) -> int:
         """Wait once for events on open devices; returns number of events processed."""
@@ -329,7 +341,10 @@ class HumanInputMonitor:
             for ev in events:
                 count += 1
                 # Never persist/log keycodes; only pass numeric values in-memory.
-                self.feed_event(int(ev.type), int(ev.code), int(ev.value))
+                name = str(getattr(dev, "name", "") or "")
+                self.feed_event(
+                    int(ev.type), int(ev.code), int(ev.value), source=name
+                )
         return count
 
     def run(self, stop_event=None) -> None:

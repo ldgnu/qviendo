@@ -55,6 +55,36 @@ class TestCompositor(unittest.TestCase):
         self.assertEqual(ctx["screen_count"], 2)
         self.assertTrue(ctx["multiple_screens"])
 
+    def test_parse_qwertywm_state_maps_focused_window_workspace_to_output(self):
+        state = {
+            "focused_output": "HDMI-A-1",
+            "focused_window": 9,
+            "outputs": [
+                {"name": "HDMI-A-1", "x": 0, "y": 0, "width": 1920, "height": 1080,
+                 "workspace": "3", "focused": True,
+                 "usable": {"x": 0, "y": 24, "width": 1920, "height": 1056}},
+                {"name": "DP-3", "x": 1920, "y": 0, "width": 1080, "height": 1920,
+                 "workspace": "11", "focused": False,
+                 "usable": {"x": 1920, "y": 24, "width": 1080, "height": 1896}},
+            ],
+            "workspaces": [
+                {"name": "3", "output": "HDMI-A-1", "visible": True},
+                {"name": "11", "output": "DP-3", "visible": True},
+            ],
+            "windows": [
+                {"id": 9, "app_id": "qviendo-sandbox", "title": "sandbox", "workspace": "11",
+                 "x": 1920, "y": 0, "width": 1080, "height": 1920,
+                 "actual_width": 1080, "actual_height": 1920, "visible": True, "focused": True},
+            ],
+        }
+        ctx = compositor.parse_qwertywm_state(state)
+        self.assertEqual(ctx["focused_output"], "HDMI-A-1")
+        self.assertEqual(ctx["workspace"], "11")
+        self.assertEqual(ctx["monitor"], "DP-3")
+        self.assertEqual(ctx["output"]["name"], "DP-3")
+        self.assertEqual(ctx["window_output"]["x"], 1920)
+        self.assertEqual(ctx["output"]["width"], 1080)
+
     def test_parse_qwertywm_state_rejects_invalid(self):
         self.assertIsNone(compositor.parse_qwertywm_state({"foo": "bar"}))
         self.assertIsNone(compositor.parse_qwertywm_state([]))

@@ -138,6 +138,81 @@ def prepare_tmpfs_data_dir(
     }
 
 
+_OPENCODE_INTEGRATIONS = ("opencode", "opencode-go")
+
+
+def _credential_metadata(data_dir: str | Path | None = None) -> list[dict]:
+    """Read ONLY credential metadata (never the secret ``value`` column).
+
+    Used to detect that the private data dir holds an older/stale credential
+    than the main OpenCode data dir after a refresh/rotation.
+    """
+    db = Path(data_dir or _data_dir_for(private_data_home())) / "opencode.db"
+    if not db.is_file():
+        return []
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+        try:
+            rows = con.execute(
+                "select integration_id, id, active, time_created, time_updated from credential"
+            ).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return []
+    out: list[dict] = []
+    for row in rows:
+        integration = str(row[0] or "").lower()
+        if integration not in _OPENCODE_INTEGRATIONS:
+            continue
+        out.append(
+            {
+                "integration_id": integration,
+                "id": str(row[1] or ""),
+                "active": 1 if int(row[2] or 0) == 1 else 0,
+                "time_created": row[3],
+                "time_updated": row[4],
+            }
+        )
+    return out
+
+
+def _active_credential_signatures(rows: list[dict]) -> dict[str, str]:
+    """Return active credential identity (integration -> credential id).
+
+    Only metadata is compared; timestamps are intentionally not compared
+    because ``auth import`` assigns fresh timestamps to the imported copy.
+    """
+    sigs: dict[str, str] = {}
+    for row in rows:
+        if row.get("active") == 1:
+            sigs[row["integration_id"]] = str(row.get("id") or "")
+    return sigs
+
+
+def credentials_stale(
+    private_data_dir: str | Path,
+    home_data_dir: str | Path = DEFAULT_HOME_DATA,
+) -> tuple[bool, str | None]:
+    """Compare active credential metadata: private data dir vs main data dir.
+
+    Returns ``(False, None)`` when main metadata is unavailable/empty (never
+    forces an import blindly) or when active signatures match. Never reads or
+    returns secret values.
+    """
+    main_rows = _credential_metadata(home_data_dir)
+    main_active = _active_credential_signatures(main_rows)
+    if not main_active:
+        return False, None
+    private_active = _active_credential_signatures(_credential_metadata(private_data_dir))
+    if not private_active:
+        return True, "private data dir has no active credential"
+    for integration, sig in main_active.items():
+        if private_active.get(integration) != sig:
+            return True, f"{integration} credential metadata differs from main"
+    return False, None
+
+
 def _own_credential_count(data_dir: str | Path | None = None) -> int:
     db = Path(data_dir or _data_dir_for(private_data_home())) / "opencode.db"
     if not db.is_file():
@@ -180,18 +255,23 @@ def sync_credentials(
     data_dir = Path(info["data_dir"])
     binary = OPENCODE_BINARY
 
+    stale = False
+    stale_reason: str | None = None
     if not force and _own_credential_count(data_dir) > 0:
-        return {
-            "synced": False,
-            "skipped": True,
-            "reason": "credentials already present",
-            "imported": 0,
-            "exported": 0,
-        }
+        stale, stale_reason = credentials_stale(data_dir, home_data_dir)
+        if not stale:
+            return {
+                "synced": False,
+                "skipped": True,
+                "reason": "credentials up to date",
+                "imported": 0,
+                "exported": 0,
+            }
+    export_data_dir = Path(home_data_dir)
 
     base_env = filter_opencode_env(env_source if env_source is not None else _default_env())
     home_env = dict(base_env)
-    home_env["XDG_DATA_HOME"] = str(Path(home_data_dir).parent)
+    home_env["XDG_DATA_HOME"] = str(export_data_dir.parent)
     sys_env = dict(base_env)
     sys_env["XDG_DATA_HOME"] = str(root)
 
@@ -222,8 +302,9 @@ def sync_credentials(
     if not selected:
         return {"synced": False, "error": "no opencode credential found", "imported": 0, "exported": len(arr)}
 
-    if force:
+    if force or stale:
         # Logout the existing private credentials so import actually overwrites them.
+        # Only the private data dir env is used; main DB stays untouched.
         for item in selected:
             args = [binary, "auth", "logout", "--standalone", str(item.get("integrationID", "opencode"))]
             label = item.get("label")
@@ -262,9 +343,12 @@ def sync_credentials(
     return {
         "synced": True,
         "skipped": False,
+        "resynced": bool(stale),
+        "reason": stale_reason,
         "imported": imported,
         "exported": len(arr),
         "credentials_present": _own_credential_count(data_dir),
+        "private_credential_metadata": _active_credential_signatures(_credential_metadata(data_dir)),
         "data_dir_mode": _dir_mode(root),
     }
 
@@ -532,6 +616,21 @@ class DedicatedOpenCodeServer:
         info["logs_removed"] = _purge_private_logs(_data_dir_for(self.data_home))
         return info
 
+    def refresh_credentials(self, force: bool = False) -> dict:
+        """Re-sync private credentials when stale/forced and restart if running.
+
+        Called before each brain turn (metadata-only check) and on auth errors.
+        The main data dir is only read by ``opencode auth export``; on failure
+        the running dedicated server is left untouched.
+        """
+        res = sync_credentials(self.data_home, force=force)
+        if res.get("synced"):
+            with self._lock:
+                running = self.proc is not None and self.proc.poll() is None
+            if running:
+                self.stop()
+        return res
+
     def stop(self) -> None:
         with self._lock:
             proc, self.proc = self.proc, None
@@ -598,6 +697,7 @@ __all__ = [
     "DedicatedOpenCodeServer",
     "build_dedicated_env",
     "cleanup_private_database",
+    "credentials_stale",
     "prepare_private_data_dir",
     "prepare_tmpfs_data_dir",
     "private_data_home",

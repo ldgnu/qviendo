@@ -101,6 +101,32 @@ class TestBrainAdapter(unittest.TestCase):
         self.assertIn("focused_window", text)
         self.assertIn("640x360", text)
 
+    def test_prompt_reports_captured_output_not_combined_resolution(self):
+        r = req("click en Aceptar")
+        r.frame_width = 1280
+        r.frame_height = 720
+        r.state["frame"] = {
+            "frame_w": 1280,
+            "frame_h": 720,
+            "orig_w": 1920,
+            "orig_h": 1080,
+            "output": "HDMI-A-1",
+            "output_rect": {"x": 1920, "y": 0, "width": 1920, "height": 1080},
+        }
+        text = build_prompt_text(r)
+        self.assertIn("output HDMI-A-1", text)
+        self.assertIn("1920x1080", text)
+        self.assertIn("x=1920, y=0", text)
+        self.assertIn("no del escritorio combinado", text)
+        self.assertIn("1280x720", text)
+        fallback = req("click")
+        fallback.state["frame"] = {
+            "frame_w": 1125, "frame_h": 720, "orig_w": 3000, "orig_h": 1920,
+            "output": None, "output_rect": None,
+        }
+        text2 = build_prompt_text(fallback)
+        self.assertIn("frame completo del escritorio 3000x1920", text2)
+
     def test_strict_json_parse(self):
         ok = parse_strict_json_envelope(json.dumps(VALID), 640, 360)
         self.assertEqual(ok["actions"][0]["button"], "left")
@@ -187,6 +213,47 @@ class TestBrainAdapter(unittest.TestCase):
         self.assertEqual(prompt_count["n"], 2)
         self.assertEqual(server.cleanups, 1)
         self.assertTrue(any(c["method"] == "DELETE" for c in server.calls))
+
+    def test_auth_error_resyncs_private_credentials_once_and_retries_same_model(self):
+        attempts = {"n": 0}
+
+        class AuthServer(FakeServer):
+            def __init__(self):
+                super().__init__(handler=self._handler)
+                self.refresh_calls = []
+
+            def refresh_credentials(self, force=False):
+                self.refresh_calls.append(force)
+                return {"synced": True, "skipped": False, "resynced": True}
+
+            def _handler(self, method, path, body):
+                if method == "POST" and path == "/api/session":
+                    attempts["n"] += 1
+                    return 200, {"data": {"id": f"ses_auth_{attempts['n']}"}}
+                if method == "POST" and path.endswith("/prompt"):
+                    return 200, {}
+                if method == "POST" and path.endswith("/wait"):
+                    return 204, None
+                if method == "GET" and "/message" in path:
+                    if attempts["n"] == 1:
+                        return 200, {"data": [msg_text("", finish="error", error={"type": "authentication_error", "message": "Invalid credential"})]}
+                    return 200, {"data": [msg_text(json.dumps(VALID))]}
+                if method == "DELETE":
+                    return 204, None
+                return 404, {}
+
+        server = AuthServer()
+        brain = OpenCodeBrain(server=server, env={}, timeout=3, backoff_base=0, sleep=lambda s: None)
+        out = asyncio.run(brain.complete(req("auth retry")))
+        self.assertEqual(out["actions"][0]["type"], "click")
+        self.assertEqual(brain.active_model, PRIMARY_MODEL)
+        self.assertEqual(server.refresh_calls.count(True), 1)
+        # turn-start metadata check happened before the forced re-sync
+        self.assertIn(False, server.refresh_calls)
+        self.assertEqual(attempts["n"], 2)
+        deleted = sorted(c["path"] for c in server.calls if c["method"] == "DELETE")
+        self.assertIn("/api/session/ses_auth_1", deleted)
+        self.assertIn("/api/session/ses_auth_2", deleted)
 
     def test_forced_fallback_primary_error_uses_subq_and_deletes_both_sessions(self):
         sessions = {}

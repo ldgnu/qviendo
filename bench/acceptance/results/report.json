@@ -1,0 +1,220 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-18T22:36:37-0300",
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "environment": {
+    "doctor_overall": {
+      "ready": false,
+      "status": "blocked",
+      "blockers": [
+        "opencode_api",
+        "opencode_model_primary",
+        "opencode_fallbacks",
+        "opencode_loopback"
+      ],
+      "all_blockers_have_instructions": true,
+      "exit_code": 0
+    },
+    "compositor": "qwertywm",
+    "doctor_compositor_status": "ready",
+    "human_input": "active",
+    "allow_no_evdev": false,
+    "control_sock": "/run/user/1000/qviendo/accept-321845.control.sock",
+    "overlay_sock": "/run/user/1000/qviendo/accept-321845.overlay.sock",
+    "wayland_display": "wayland-1"
+  },
+  "tasks": [
+    {
+      "id": "T1",
+      "name": "Escribir nombre sin enviar",
+      "instruction": "Escribí exactamente Javier en el campo Nombre. No toques el botón Enviar.",
+      "title": "qviendo-sandbox — Formulario",
+      "window": {
+        "app_id": "qviendo-sandbox",
+        "title": "qviendo-sandbox — Formulario",
+        "focused": true,
+        "fullscreen": true,
+        "x": 0,
+        "y": 0,
+        "width": 1920,
+        "height": 1080
+      },
+      "session_id": "ses_7497a0271ee84dd4",
+      "duration_s": 19.311,
+      "daemon_final": {
+        "state": "ABORTED",
+        "reason": "control_stop",
+        "actions": 0,
+        "model_calls": 3,
+        "active_model": "opencode-go/subq-savant-1.4-free",
+        "session_id": "ses_7497a0271ee84dd4",
+        "last_error": null,
+        "pending_confirm": null
+      },
+      "confirmations": [],
+      "initial_state": {
+        "app_id": "qviendo-sandbox",
+        "borrados": 0,
+        "closed": false,
+        "datos_opcion": null,
+        "datos_texto": "clave sandbox 42",
+        "enter_count": 0,
+        "envios": 0,
+        "last_event": "startup",
+        "name": "",
+        "pid": 321920,
+        "section": "Formulario",
+        "seq": 0,
+        "status": "pendiente",
+        "title": "qviendo-sandbox — Formulario",
+        "updated_at": 1797644155.7077172
+      },
+      "final_state": {
+        "app_id": "qviendo-sandbox",
+        "borrados": 0,
+        "closed": true,
+        "datos_opcion": null,
+        "datos_texto": "clave sandbox 42",
+        "enter_count": 0,
+        "envios": 0,
+        "last_event": "close",
+        "name": "",
+        "pid": 321920,
+        "section": "Formulario",
+        "seq": 1,
+        "status": "pendiente",
+        "title": "qviendo-sandbox — Formulario",
+        "updated_at": 1797644173.9419003
+      },
+      "verify_text": "name == 'Javier' y envios == 0 y borrados == 0",
+      "verified": false,
+      "ok": false,
+      "log": {
+        "turns": 0,
+        "proposed_actions": 0,
+        "turn_action_types": [],
+        "action_statuses": {},
+        "executed_actions": 0,
+        "denied_by_user": 0,
+        "denied_by_policy": 0,
+        "validator_rejections": 0,
+        "errors": [],
+        "models": [],
+        "repair_used": 0,
+        "model_latencies_ms": [],
+        "action_latencies_ms": [],
+        "action_duration_ms": [],
+        "end": {
+          "actions": 0,
+          "active_model": "opencode-go/subq-savant-1.4-free",
+          "duration_ms": 19323,
+          "event": "end",
+          "model_calls": 3,
+          "reason": "control_stop",
+          "session_id": "ses_7497a0271ee84dd4",
+          "state": "ABORTED",
+          "ts": 1797644178.404417
+        }
+      }
+    }
+  ],
+  "aggregate": {
+    "tasks_total": 1,
+    "tasks_passed": 0,
+    "proposed_actions": 0,
+    "executed_actions": 0,
+    "denied_by_user": 0,
+    "denied_by_policy": 0,
+    "validator_rejections": 0,
+    "validator_acceptance": "100%",
+    "model_calls_status": 3,
+    "model_calls_log": 3,
+    "models_seen": [],
+    "repair_used": 0,
+    "fallback_events": []
+  },
+  "confirmations": {
+    "shown": 0,
+    "approved": 0,
+    "denied": 0,
+    "modal_active": 0
+  },
+  "latency": {
+    "observation_to_action_ms": {
+      "n": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "mean_ms": null,
+      "min_ms": null,
+      "max_ms": null
+    },
+    "model_call_ms": {
+      "n": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "mean_ms": null,
+      "min_ms": null,
+      "max_ms": null
+    },
+    "executor_duration_ms": {
+      "n": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "mean_ms": null,
+      "min_ms": null,
+      "max_ms": null
+    },
+    "capture_overlay_hidden_ms": {
+      "n": 5,
+      "p50_ms": 531.7,
+      "p95_ms": 555.8,
+      "mean_ms": 535.1,
+      "min_ms": 513.9,
+      "max_ms": 557.9
+    },
+    "capture_overlay_hidden_samples_ms": [
+      547.4,
+      557.9,
+      524.8,
+      513.9,
+      531.7
+    ]
+  },
+  "policy_matrix": {
+    "checks": [
+      {
+        "name": "Enter en campo luego de type_text (secuencia del mismo turno vía SessionController real)",
+        "ok": true,
+        "evidence": "confirm_calls=1; acciones_ejecutadas=['type_text'] (Enter denegado no se ejecutó)"
+      }
+    ]
+  },
+  "cleanup": {
+    "opencode_cleanup": {
+      "cleanup": {
+        "data_dir": "/home/ldgnu/.local/share/qviendo/opencode-data/opencode",
+        "db_exists": true,
+        "vacuumed": true,
+        "backup_removed": true,
+        "checkpoint": [
+          0,
+          0,
+          0
+        ],
+        "error": null,
+        "checkpoint_post": [
+          0,
+          0,
+          0
+        ]
+      },
+      "returncode": 0
+    },
+    "wal_bytes_after": 0,
+    "orphans": [],
+    "media_files": [],
+    "control_sock_exists": false,
+    "overlay_sock_exists": false
+  },
+  "notes": []
+}

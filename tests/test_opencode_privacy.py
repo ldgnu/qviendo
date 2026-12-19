@@ -117,9 +117,111 @@ class TestOpenCodePrivacy(unittest.TestCase):
             con.commit()
             con.close()
             runner = _FakeRunner([])
-            res = srv.sync_credentials(data_home=root, runner=runner)
+            empty_home = Path(td) / "empty-home" / "opencode"
+            res = srv.sync_credentials(
+                data_home=root,
+                home_data_dir=empty_home,
+                runner=runner,
+            )
             self.assertTrue(res.get("skipped"))
             self.assertEqual(runner.calls, [])
+
+    def _write_cred_db(self, data_dir: Path, rows: list[tuple], value: str = "SECRET_DB_VALUE") -> None:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(data_dir / "opencode.db"))
+        con.execute(
+            "create table credential (id text, integration_id text, label text, value text, "
+            "connector_id text, method_id text, active int, time_created int, time_updated int)"
+        )
+        for id_, integration, active, tc, tu in rows:
+            con.execute(
+                "insert into credential values (?,?,?,?,null,null,?,?,?)",
+                (id_, integration, "Javier", value, active, tc, tu),
+            )
+        con.commit()
+        con.close()
+
+    def test_sync_credentials_resyncs_when_private_metadata_is_stale(self):
+        sentinel = "SECRET_SENTINEL_TOKEN_STALE"
+        export = [
+            {
+                "id": "cred_new",
+                "integrationID": "opencode",
+                "label": "Javier",
+                "value": {"type": "oauth", "refresh": sentinel, "access": sentinel + "_2"},
+            }
+        ]
+        runner = _FakeRunner(export, sentinel)
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "private-data"
+            home = Path(td) / "share" / "opencode"
+            self._write_cred_db(root / "opencode", [("cred_old", "opencode", 1, 10, 10)])
+            self._write_cred_db(home, [("cred_new", "opencode", 1, 20, 20)])
+            stale, reason = srv.credentials_stale(root / "opencode", home)
+            self.assertTrue(stale)
+            self.assertIn("opencode", reason or "")
+            with redirect_stdout(out), redirect_stderr(err):
+                res = srv.sync_credentials(
+                    data_home=root,
+                    home_data_dir=home,
+                    runner=runner,
+                    env_source={"PATH": os.environ.get("PATH", "")},
+                )
+        printed = out.getvalue() + err.getvalue() + json.dumps(res)
+        self.assertNotIn(sentinel, printed)
+        self.assertNotIn("SECRET_DB_VALUE", printed)
+        self.assertTrue(res.get("synced"))
+        self.assertTrue(res.get("resynced"))
+        self.assertTrue(any("logout" in c[0] for c in runner.calls))
+        import_calls = [c for c in runner.calls if "import" in c[0]]
+        self.assertEqual(len(import_calls), 1)
+        self.assertEqual(import_calls[0][1]["env"]["XDG_DATA_HOME"], str(root))
+        export_calls = [c for c in runner.calls if "export" in c[0]]
+        self.assertEqual(export_calls[0][1]["env"]["XDG_DATA_HOME"], str(home.parent))
+
+    def test_sync_credentials_skips_when_metadata_up_to_date(self):
+        runner = _FakeRunner([])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "private-data"
+            home = Path(td) / "share" / "opencode"
+            self._write_cred_db(root / "opencode", [("cred_same", "opencode", 1, 20, 30)])
+            self._write_cred_db(home, [("cred_same", "opencode", 1, 20, 30)])
+            res = srv.sync_credentials(
+                data_home=root,
+                home_data_dir=home,
+                runner=runner,
+                env_source={"PATH": os.environ.get("PATH", "")},
+            )
+            self.assertTrue(res.get("skipped"))
+            self.assertFalse(res.get("synced"))
+            self.assertEqual(runner.calls, [])
+
+    def test_sync_credentials_aborts_without_touching_private_if_export_fails(self):
+        class FailExportRunner(_FakeRunner):
+            def __call__(self, args, **kwargs):
+                self.calls.append((list(args), kwargs))
+                if "export" in args:
+                    return CompletedProcess(args, 1, stdout=b"", stderr=b"boom")
+                return CompletedProcess(args, 0, stdout=b"", stderr=b"")
+
+        runner = FailExportRunner([])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "private-data"
+            home = Path(td) / "share" / "opencode"
+            self._write_cred_db(root / "opencode", [("cred_old", "opencode", 1, 10, 10)])
+            self._write_cred_db(home, [("cred_new", "opencode", 1, 20, 20)])
+            res = srv.sync_credentials(
+                data_home=root,
+                home_data_dir=home,
+                runner=runner,
+                env_source={"PATH": os.environ.get("PATH", "")},
+            )
+            self.assertFalse(res.get("synced"))
+            self.assertIn("export", res.get("error", ""))
+            self.assertFalse(any("import" in c[0] or "logout" in c[0] for c in runner.calls))
+            meta = srv._credential_metadata(root / "opencode")
+        self.assertEqual([m["id"] for m in meta], ["cred_old"])
 
     def test_cleanup_private_database_purges_marker_db_and_wal(self):
         with tempfile.TemporaryDirectory() as td:

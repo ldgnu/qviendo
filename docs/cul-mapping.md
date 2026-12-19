@@ -38,6 +38,25 @@ En River 0.5.2 + qwertywm el contexto de ventana usa `qwertywmctl get state`
 como compatibilidad Sway. `doctor` reporta `compositor` y no exige `swaymsg` si
 qwertywm responde.
 
+### Limitación de activación exacta en River (no usar `activate_window`)
+
+En River/qwertywm no existe activación exacta por `window_id`/`app_id`:
+`computer-use-linux doctor` emite el blocker
+`Exact window activation is unavailable; app-level focus may work, but
+window_id/title/terminal-targeted input cannot be verified.` que
+`qviendo doctor` clasifica como **warning** cuando
+`can_register_mcp_tools && can_send_development_input && can_query_windows`
+son true (reporta `exact_activation: false`); si falta una capability requerida
+o hay otro blocker (p. ej. uinput) sigue **blocked**.
+
+Por eso en River/qwertywm **no se usa `activate_window`** en el loop:
+`qviendo` se apoya en el `focused_window` real que reporta `qwertywmctl get
+state`, el sandbox de aceptación se lanza enfocado (y si hace falta se enfoca
+con un click dentro de su propia geometría, con `focus-follows-cursor on`), y
+`qwertywmctl toggle-fullscreen` sólo se invoca cuando el foco ya es la ventana
+propia. `press_key` con `target`/`title` tampoco está garantizado en River; el
+loop envía input al foco actual sin target.
+
 ## Fixture y tests
 
 - `tests/fixtures/cul_tools.json` contiene los `inputSchema` reales de las 5 tools

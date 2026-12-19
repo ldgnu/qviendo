@@ -736,6 +736,64 @@ class TestSession(unittest.TestCase):
             self.assertGreaterEqual(overlay.cleared, 2)
             self.assertTrue(any(st.get("state") == "IDLE" for st in overlay.states))
 
+    def test_scale_action_coordinates_from_frame_to_desktop(self):
+        f = frame("A", width=1280, height=720)
+        f.orig_width = 1920
+        f.orig_height = 1080
+        click = SessionController._scale_action_to_desktop({"type": "click", "x": 640, "y": 360}, f)
+        self.assertAlmostEqual(click["x"], 960.0)
+        self.assertAlmostEqual(click["y"], 540.0)
+        scroll = SessionController._scale_action_to_desktop({"type": "scroll", "x": 100, "y": 50, "direction": "down", "amount": 2}, f)
+        self.assertAlmostEqual(scroll["x"], 150.0)
+        self.assertAlmostEqual(scroll["y"], 75.0)
+        drag = SessionController._scale_action_to_desktop({"type": "drag", "from": [10, 20], "to": [30, 40]}, f)
+        self.assertAlmostEqual(drag["from"][0], 15.0)
+        self.assertAlmostEqual(drag["to"][1], 60.0)
+        same = {"type": "click", "x": 10, "y": 20}
+        self.assertIs(SessionController._scale_action_to_desktop(same, frame("B", 640, 360)), same)
+
+    def test_scale_action_maps_frame_to_output_and_adds_global_offset(self):
+        f = frame("A", width=1280, height=720)
+        f.orig_width = 1920
+        f.orig_height = 1080
+        f.output = "HDMI-A-1"
+        f.output_rect = {"x": 0, "y": 0, "width": 1920, "height": 1080}
+        click = SessionController._scale_action_to_desktop({"type": "click", "x": 640, "y": 360}, f)
+        self.assertAlmostEqual(click["x"], 960.0)
+        self.assertAlmostEqual(click["y"], 540.0)
+
+        f.output = "DP-3"
+        f.output_rect = {"x": 1920, "y": 0, "width": 1920, "height": 1080}
+        click = SessionController._scale_action_to_desktop({"type": "click", "x": 640, "y": 360}, f)
+        self.assertAlmostEqual(click["x"], 2880.0)
+        self.assertAlmostEqual(click["y"], 540.0)
+
+        f.output_rect = {"x": 0, "y": 1080, "width": 1920, "height": 1080}
+        scroll = SessionController._scale_action_to_desktop(
+            {"type": "scroll", "x": 100, "y": 50, "direction": "down", "amount": 2}, f
+        )
+        self.assertAlmostEqual(scroll["x"], 150.0)
+        self.assertAlmostEqual(scroll["y"], 1155.0)
+        drag = SessionController._scale_action_to_desktop(
+            {"type": "drag", "from": [10, 20], "to": [30, 40]}, f
+        )
+        self.assertAlmostEqual(drag["from"][0], 15.0)
+        self.assertAlmostEqual(drag["from"][1], 1110.0)
+        self.assertAlmostEqual(drag["to"][0], 45.0)
+        self.assertAlmostEqual(drag["to"][1], 1140.0)
+
+    def test_scale_action_fallback_when_no_output_uses_combined_frame(self):
+        f = frame("A", width=1125, height=720)
+        f.orig_width = 3000
+        f.orig_height = 1920
+        f.output = None
+        f.output_rect = None
+        click = SessionController._scale_action_to_desktop({"type": "click", "x": 100, "y": 100}, f)
+        self.assertAlmostEqual(click["x"], 100 * (3000 / 1125))
+        self.assertAlmostEqual(click["y"], 100 * (1920 / 720))
+        same_text = {"type": "type_text", "text": "Javier"}
+        self.assertIs(SessionController._scale_action_to_desktop(same_text, f), same_text)
+
     def test_brain_protocol_error_pauses_immediately(self):
         with tempfile.TemporaryDirectory() as td:
             brain = FakeBrain([BrainProtocolError("bad json"), env({"type": "done", "summary": "ok", "ok": True})])

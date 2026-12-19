@@ -117,6 +117,53 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(res["detail"]["other_blockers"], [])
         self.assertTrue(any("AT-SPI" in w for w in res["detail"]["warnings"]))
 
+    def test_cul_river_exact_activation_blocker_is_warning_ready(self):
+        out = json.dumps({
+            "readiness": {
+                "can_register_mcp_tools": True,
+                "can_build_accessibility_tree": False,
+                "can_send_development_input": True,
+                "can_query_windows": True,
+                "can_capture_screenshots": False,
+                "blockers": [
+                    "Exact window activation is unavailable; app-level focus may work, "
+                    "but window_id/title/terminal-targeted input cannot be verified."
+                ],
+            }
+        })
+        proc = mock.Mock(stdout=out.encode(), returncode=0)
+        with mock.patch.object(doctor, "find_cul_binary", return_value="/bin/cul"):
+            with mock.patch.object(doctor.subprocess, "run", return_value=proc):
+                res = doctor._cul_check()
+        self.assertEqual(res["status"], "ready")
+        self.assertFalse(res["detail"]["exact_activation"])
+        self.assertTrue(res["detail"]["activation_blockers"])
+        self.assertEqual(res["detail"]["other_blockers"], [])
+        self.assertTrue(any("window_id" in w or "focused_window" in w for w in res["detail"]["warnings"]))
+
+    def test_cul_activation_blocker_with_missing_capability_stays_blocked(self):
+        out = json.dumps({
+            "readiness": {
+                "can_register_mcp_tools": True,
+                "can_build_accessibility_tree": False,
+                "can_send_development_input": True,
+                "can_query_windows": False,
+                "can_capture_screenshots": False,
+                "blockers": [
+                    "Exact window activation is unavailable; app-level focus may work."
+                ],
+            }
+        })
+        proc = mock.Mock(stdout=out.encode(), returncode=0)
+        with mock.patch.object(doctor, "find_cul_binary", return_value="/bin/cul"):
+            with mock.patch.object(doctor.subprocess, "run", return_value=proc):
+                res = doctor._cul_check()
+        self.assertEqual(res["status"], "blocked")
+        self.assertEqual(res["detail"]["missing_capabilities"], ["can_query_windows"])
+        self.assertEqual(res["detail"]["other_blockers"], [
+            "Exact window activation is unavailable; app-level focus may work."
+        ])
+
     def test_cul_non_atspi_blocker_blocked(self):
         out = json.dumps({
             "readiness": {

@@ -269,12 +269,40 @@ def _cul_check() -> dict:
             for token in ("at-spi", "atspi", "accessibility", "a11y", "toolkit-accessibility")
         )
 
+    def _is_activation_blocker(text: str) -> bool:
+        low = text.lower()
+        return (
+            "exact window activation" in low
+            or ("window activation" in low and "unavailable" in low)
+            or ("window_id/title" in low and "cannot be verified" in low)
+        )
+
     blocker_texts = [_blocker_text(b).strip() for b in blockers]
     blocker_texts = [text for text in blocker_texts if text]
     atspi_blockers = [text for text in blocker_texts if _is_atspi_blocker(text)]
-    other_blockers = [text for text in blocker_texts if not _is_atspi_blocker(text)]
+    activation_blockers = [
+        text for text in blocker_texts if _is_activation_blocker(text)
+    ]
+    remaining_blockers = [
+        text
+        for text in blocker_texts
+        if not _is_atspi_blocker(text) and not _is_activation_blocker(text)
+    ]
     for text in atspi_blockers:
         warnings.append(f"Blocker AT-SPI tratado como warning (v1 usa coordenadas): {text}")
+    # River/qwertywm has no exact window activation: qviendo relies on the real
+    # focused_window and launches the sandbox focused. Treat this specific CUL
+    # blocker as a warning only when all required capabilities are present.
+    exact_activation = not bool(activation_blockers)
+    if required_ok:
+        for text in activation_blockers:
+            warnings.append(
+                "Activación exacta por window_id no disponible en este compositor "
+                f"(River/qwertywm); se usa focused_window/foco real: {text}"
+            )
+        other_blockers = remaining_blockers
+    else:
+        other_blockers = remaining_blockers + activation_blockers
 
     detail = {
         "binary_found": True,
@@ -283,6 +311,8 @@ def _cul_check() -> dict:
         "readiness": summary,
         "blockers": blockers,
         "atspi_blockers": atspi_blockers,
+        "activation_blockers": activation_blockers,
+        "exact_activation": exact_activation,
         "other_blockers": other_blockers,
         "missing_capabilities": missing_capabilities,
         "atspi_available": atspi_ok,

@@ -112,10 +112,14 @@ def _default_capture(seq: int) -> CapturedFrame:
         has_overlay = client.ping(timeout=0.15)
     except Exception:
         has_overlay = False
+    # Capture only the focused window's output (qwertywmctl get state) so
+    # frame coordinates map 1:1 to that output + its global offset.
+    window_ctx = focused_window_context(timeout=1.0)
     return capture_frame(
         overlay_socket=client.socket_path,
         require_overlay=has_overlay,
         seq=seq,
+        window_context=window_ctx,
     )
 
 
@@ -976,7 +980,8 @@ class SessionController:
         self._set_state(SessionState.EXECUTING)
         t0 = self.clock()
         try:
-            result = self.executor.execute_action(action, abort_event=self._cancel_current)
+            exec_action = self._scale_action_to_desktop(action, frame)
+            result = self.executor.execute_action(exec_action, abort_event=self._cancel_current)
             ok = bool(result.get("ok", True)) if isinstance(result, dict) else True
             dur = int(max(0.0, self.clock() - t0) * 1000)
             self.actions_executed += 1
@@ -1020,6 +1025,64 @@ class SessionController:
             return SessionState.PAUSED, "consecutive_errors"
         self._set_state(SessionState.OBSERVING)
         return None
+
+    @staticmethod
+    def _scale_action_to_desktop(action: dict, frame: CapturedFrame) -> dict:
+        """Map frame-pixel coordinates (model contract) to global desktop pixels.
+
+        The frame is a downscaled JPEG of the captured output (e.g.
+        1920x1080 output -> 1280x720 frame). Scale = output.width/frame.width
+        (output.width == frame.orig_width) and add the output's global origin
+        (output_rect.x/y) so CUL click/scroll/drag receive desktop coordinates.
+        If no output metadata exists (full-desktop fallback ``grim -``), scale
+        by frame.orig_width/height with a (0,0) origin.
+        """
+        base_x = 0.0
+        base_y = 0.0
+        out_w = None
+        out_h = None
+        rect = getattr(frame, "output_rect", None)
+        if isinstance(rect, dict):
+            rx, ry, rw, rh = (
+                rect.get("x"),
+                rect.get("y"),
+                rect.get("width"),
+                rect.get("height"),
+            )
+            if all(isinstance(v, (int, float)) and not isinstance(v, bool) and v == v for v in (rx, ry, rw, rh)):
+                if float(rw) > 0 and float(rh) > 0:
+                    base_x = float(rx)
+                    base_y = float(ry)
+                    out_w = float(rw)
+                    out_h = float(rh)
+        if out_w is None or out_h is None:
+            out_w = getattr(frame, "orig_width", None)
+            out_h = getattr(frame, "orig_height", None)
+        try:
+            sx = float(out_w) / float(frame.width)
+            sy = float(out_h) / float(frame.height)
+        except (AttributeError, TypeError, ValueError, ZeroDivisionError):
+            return action
+        if abs(sx - 1.0) < 1e-9 and abs(sy - 1.0) < 1e-9 and base_x == 0.0 and base_y == 0.0:
+            return action
+        atype = action.get("type")
+        if atype in ("click", "double_click", "right_click", "scroll"):
+            if "x" in action and "y" in action:
+                out = dict(action)
+                out["x"] = float(action["x"]) * sx + base_x
+                out["y"] = float(action["y"]) * sy + base_y
+                return out
+        if atype == "drag":
+            out = dict(action)
+            for key in ("from", "to"):
+                val = action.get(key)
+                if isinstance(val, (list, tuple)) and len(val) == 2:
+                    out[key] = [
+                        float(val[0]) * sx + base_x,
+                        float(val[1]) * sy + base_y,
+                    ]
+            return out
+        return action
 
     def _hide_overlay_end(self) -> None:
         if self.overlay_client is None:
